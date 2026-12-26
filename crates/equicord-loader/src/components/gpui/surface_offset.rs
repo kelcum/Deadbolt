@@ -80,7 +80,7 @@ impl OffsetStack {
         if inter.is_null() {
             return None;
         }
-        let (placement, account_indicator, indicator_fill, account_foreground, account_reveal) = unsafe {
+        let (placement, account_indicator, indicator_fill, account_foreground, account_reveal, indicator_child) = unsafe {
             super::surface_identity::with_id(inter.add(element_id), image, |id, key| {
                 let hovered = super::surface_css::needs_translation_hover()
                     && pointer_hits.is_some_and(|hits| {
@@ -112,6 +112,10 @@ impl OffsetStack {
                         (width > 0.0).then_some((progress, left, width))
                     });
                     (indicator, foreground, motion)
+                } else if id == super::surface_layers::COLLAPSED_INDICATOR {
+                    // The native host shifts under a collapsed rail. Position the
+                    // indicator in window coordinates just like the original hit target.
+                    (super::surface_hooks::account_indicator(), false, None)
                 } else {
                     (None, false, None)
                 };
@@ -127,6 +131,10 @@ impl OffsetStack {
                     id
                 };
                 let placement = super::surface_css::placement(window, app, inter as usize, placement_id, key, state);
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                let indicator_child = id == super::surface_layers::COLLAPSED_INDICATOR;
+                #[cfg(not(all(windows, target_arch = "x86_64")))]
+                let indicator_child = false;
                 let mut indicator_fill = None;
                 if account_indicator.is_some() {
                     super::surface_css::apply(inter as usize, id, state, |property, value| {
@@ -144,14 +152,21 @@ impl OffsetStack {
                     indicator_fill,
                     account_foreground,
                     account_reveal,
+                    indicator_child,
                 )
             })
         };
-        if let Some([left, _]) = account_indicator {
+        if let Some([left, width]) = account_indicator {
             // Keep the strip in the dock's vertical flow so cards above it cannot cover it.
             let mut bounds = unsafe { self.bounds?.rect(drawable, window) }?;
             let offset = [left - bounds[0], 0.0];
             bounds[0] = left;
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if indicator_child {
+                super::surface_hooks::observe_account_indicator(window, [left, bounds[1], width, bounds[3]]);
+            }
+            #[cfg(not(all(windows, target_arch = "x86_64")))]
+            let _ = (indicator_child, width);
             super::surface_scene::remember_placement(window, inter as usize, None, bounds, true, indicator_fill, None);
             return Some(ElementScope {
                 _hitboxes: None,

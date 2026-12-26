@@ -1,7 +1,7 @@
 import { sendGatewayPayload } from "@api/Gateway";
 import { refreshMemberListDecorators } from "@api/MemberListDecorators";
-import { addMessageDecoration } from "@api/MessageDecorations";
-import { addProfileSection } from "@api/ProfileSections";
+import { addMessageDecoration, updateMessageDecoration } from "@api/MessageDecorations";
+import { addProfileSection, updateProfileSection } from "@api/ProfileSections";
 import { definePluginSettings, Settings } from "@api/Settings";
 import { ChannelStore, GuildStore, PermissionStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
@@ -31,6 +31,46 @@ const settings = definePluginSettings({
     },
 });
 
+function participantSummary(channelId: string): string {
+    const occupants = VoiceStateStore.getVoiceStatesForChannel(channelId);
+    const occupantNames = occupants
+        .slice(0, 13)
+        .map(o => {
+            const uid = String(o?.user_id ?? o?.id ?? "");
+            const u = uid ? UserStore.getUser(uid) : undefined;
+            return u?.global_name || u?.username || uid;
+        })
+        .filter(Boolean).sort();
+    const overflow = occupants.length > 13 ? ` +${occupants.length - 13} more` : "";
+    return `Participants (${occupants.length}): ${occupantNames.length ? `${occupantNames.join(", ")}${overflow}` : occupants.length}`;
+}
+
+const channelTooltips = new Map<string, string>();
+const trackedChannels = new Map<string, string>();
+
+function voiceTooltip(channelId: string, name?: string): string {
+    const cached = channelTooltips.get(channelId);
+    if (cached) return cached;
+    const tooltip = (name ? "In voice: #" + name : "In voice") + "\n" + participantSummary(channelId);
+    if (channelTooltips.size >= MAX_TRACKED_USERS) channelTooltips.clear();
+    channelTooltips.set(channelId, tooltip);
+    return tooltip;
+}
+
+function refreshParticipants(channelId: string) {
+    channelTooltips.delete(channelId);
+    const channel = ChannelStore.getChannel(channelId);
+    if (!channel) return;
+    for (const [id, current] of trackedChannels) {
+        if (current !== channelId) continue;
+        if (settings.store.showInMemberList) refreshMemberListDecorators(id);
+        if (!userDisposers.has(id)) continue;
+        const tooltip = voiceTooltip(channelId, channel.name);
+        if (settings.store.showInMessages) updateMessageDecoration("user-voice-show-msg-" + id, { tooltip }, id);
+        if (settings.store.showInUserProfileModal) updateProfileSection("user-voice-show-profile-" + id, { tooltip }, id);
+    }
+}
+
 async function handleVoiceIndicatorClick(event: Equicord.UiClickEvent): Promise<void> {
     let userId = event.userId;
     let fallbackAuthorName: string | undefined;
@@ -53,16 +93,6 @@ async function handleVoiceIndicatorClick(event: Equicord.UiClickEvent): Promise<
     const channelId = String(vs.channel_id);
     const ch = ChannelStore.getChannel(channelId);
     const guild = vs.guild_id ? GuildStore.getGuild(String(vs.guild_id)) : undefined;
-    const occupants = VoiceStateStore.getVoiceStatesForChannel(channelId);
-    const occupantNames = occupants
-        .slice(0, 13)
-        .map(o => {
-            const uid = String(o?.user_id ?? o?.id ?? "");
-            const u = uid ? UserStore.getUser(uid) : undefined;
-            return u?.global_name || u?.username || uid;
-        })
-        .filter(Boolean);
-    const overflow = occupants.length > 13 ? ` +${occupants.length - 13} more` : "";
     const flags: string[] = [];
     if (vs.self_mute || vs.mute) flags.push("Muted");
     if (vs.self_deaf || vs.deaf) flags.push("Deafened");
@@ -71,7 +101,7 @@ async function handleVoiceIndicatorClick(event: Equicord.UiClickEvent): Promise<
     const chName = ch?.name || channelId;
     const lines = [
         `Channel: ${chName}${guild?.name ? ` (${guild.name})` : ""}`,
-        `Participants (${occupants.length}): ${occupantNames.length ? `${occupantNames.join(", ")}${overflow}` : occupants.length}`,
+        participantSummary(channelId),
         ...(flags.length ? [`Status: ${flags.join(", ")}`] : []),
     ];
     confirmAction({
@@ -79,7 +109,8 @@ async function handleVoiceIndicatorClick(event: Equicord.UiClickEvent): Promise<
         body: lines.join("\n"),
         confirmText: "Join Voice Channel",
         onConfirm() {
-            if (ch && ch.type !== 1 && ch.type !== 3 && !PermissionStore.can(PermissionsBits.CONNECT, ch)) {
+            if (!ch) return;
+    if (ch.type !== 1 && ch.type !== 3 && !PermissionStore.can(PermissionsBits.CONNECT, ch)) {
                 showToast?.("You cannot join the user's Voice Channel", "critical");
                 return;
             }
@@ -102,6 +133,7 @@ let running = false;
 const userDisposers = new Map<string, (() => void)[]>();
 
 function clearUserVoice(userId: string): void {
+    trackedChannels.delete(userId);
     const disposers = userDisposers.get(userId);
     if (!disposers) return;
     for (const dispose of disposers) dispose();
@@ -113,12 +145,17 @@ function clearAllUserVoice(): void {
         for (const dispose of disposers) dispose();
     }
     userDisposers.clear();
+    trackedChannels.clear();
+    channelTooltips.clear();
 }
 
 function syncUserVoice(userId: string, channelId: string | null | undefined): void {
     clearUserVoice(userId);
     if (!running || !userId || !channelId) return;
-    if (!settings.store.showInMessages && !settings.store.showInUserProfileModal) return;
+    if (!settings.store.showInMessages && !settings.store.showInUserProfileModal) {
+        if (settings.store.showInMemberList) trackedChannels.set(userId, channelId);
+        return;
+    }
 
     while (userDisposers.size >= MAX_TRACKED_USERS) {
         const oldest = userDisposers.keys().next().value;
@@ -132,7 +169,7 @@ function syncUserVoice(userId: string, channelId: string | null | undefined): vo
     const meta: Equicord.UiSlotMeta = {
         icon: "icons/VoiceNormal.svg",
         label: "Voice Channel",
-        tooltip: `In voice: ${chName}`,
+        tooltip: voiceTooltip(channelId, ch?.name),
         iconOnly: true,
         userId,
         authorId: userId,
@@ -160,6 +197,7 @@ function syncUserVoice(userId: string, channelId: string | null | undefined): vo
     }
     if (disposers.length) {
         userDisposers.set(userId, disposers);
+        trackedChannels.set(userId, channelId);
     }
 }
 
@@ -225,7 +263,7 @@ definePlugin({
         if (channel.type !== 1 && channel.type !== 3 && !PermissionStore.can(PermissionsBits.VIEW_CHANNEL, channel) && !Settings.plugins.ShowHiddenChannels?.enabled) return null;
         return {
             icon: vs.deaf || vs.self_deaf ? "icons/HeadphonesSlash.svg" : vs.mute || vs.self_mute ? "icons/MicrophoneSlash.svg" : "icons/VoiceNormal.svg",
-            tooltip: channel.name ? `In voice: #${channel.name}` : "In voice",
+            tooltip: voiceTooltip(channel.id, channel.name),
             onClick: () => void openChannel?.(channel.id, channel.guild_id),
         };
     },
@@ -249,8 +287,12 @@ definePlugin({
         },
         VOICE_STATE_UPDATE(vs: { user_id?: string; channel_id?: string | null }) {
             if (typeof vs?.user_id !== "string") return;
-            syncUserVoice(vs.user_id, typeof vs.channel_id === "string" ? vs.channel_id : null);
-            refreshMemberListDecorators(vs.user_id);
+            const previous = trackedChannels.get(vs.user_id);
+            const current = vs.channel_id || null;
+            syncUserVoice(vs.user_id, current);
+            if (previous && previous !== current) refreshParticipants(previous);
+            if (current && previous !== current) refreshParticipants(current);
+            if (!current || previous === current || !trackedChannels.has(vs.user_id)) refreshMemberListDecorators(vs.user_id);
         },
     },
 });

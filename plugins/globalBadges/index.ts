@@ -7,6 +7,7 @@ import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const CACHE_KEY = "global-badges-cache";
+const DEFAULT_API = "https://badges.equicord.org/";
 const INVITE_LINK = "kwHCJPxp8t";
 const REFRESH_MS = 1000 * 60 * 30;
 const BLOCKED_MODS = new Set(["vencord", "equicord"]);
@@ -56,7 +57,7 @@ type ShowModKey = typeof BADGE_OPTIONS[number]["value"];
 interface RemoteBadge {
     tooltip?: string;
     badge?: string;
-    mod?: string;
+    mod: string;
     source?: string;
     rarity?: Equicord.ProfileBadge["rarity"];
 }
@@ -66,36 +67,35 @@ const MOD_TO_SETTING: Record<string, ShowModKey> = Object.fromEntries(
 ) as Record<string, ShowModKey>;
 
 let active = false;
-let loadedFromRemote = false;
 let fetchGeneration = 0;
 let intervalId: number | undefined;
 const rawUsers = new Map<string, RemoteBadge[]>();
 const badgeCache = new Map<string, RemoteBadge[]>();
 
-function isModEnabled(mod: string | undefined, fromRemote: boolean): boolean {
-    if (!mod) return !fromRemote;
-    const normalized = mod.toLowerCase();
-    if (fromRemote && BLOCKED_MODS.has(normalized)) return false;
-    const settingKey = MOD_TO_SETTING[normalized];
-    if (settingKey && !settings.store[settingKey]) return false;
-    return true;
-}
-
-function rebuildRegisteredBadges(fromRemote: boolean) {
+function rebuildRegisteredBadges(users?: Record<string, RemoteBadge[]>) {
+    if (users) {
+        rawUsers.clear();
+        for (const [id, list] of Object.entries(users)) {
+            if (!Array.isArray(list)) continue;
+            const badges = list.filter(b => typeof b?.badge === "string" && b.badge
+                && typeof b.mod === "string" && b.mod && !BLOCKED_MODS.has(b.mod.toLowerCase()));
+            if (badges.length) rawUsers.set(id, badges);
+        }
+    }
     badgeCache.clear();
     for (const [userId, entries] of rawUsers.entries()) {
-        const filtered = entries
-            .filter(b => b?.badge && isModEnabled(b.mod, fromRemote))
-            .map(b => ({
-                ...b,
-                source: b.source ?? (b.mod ? SERVICE_MAP[b.mod.toLowerCase()] : undefined),
-            }));
+        const filtered = entries.flatMap(b => {
+            const mod = b.mod.toLowerCase();
+            const key = MOD_TO_SETTING[mod];
+            return key && !settings.store[key] ? [] : [{ ...b, source: SERVICE_MAP[mod] ?? b.source }];
+        });
         if (filtered.length) badgeCache.set(userId, filtered);
     }
 }
 
-async function loadBadges(notify = false): Promise<boolean> {
-    const rawUrl = (settings.store.apiUrl || "https://badges.equicord.org/").trim();
+async function loadBadges(notify = false, restore = false): Promise<boolean> {
+    const generation = ++fetchGeneration;
+    const rawUrl = (settings.store.apiUrl || DEFAULT_API).trim();
     if (!rawUrl || !rawUrl.startsWith("https://") || !URL.canParse(rawUrl)) {
         if (notify && active) {
             showToast?.("GlobalBadges API URL must be a valid https:// URL.", "danger");
@@ -103,23 +103,27 @@ async function loadBadges(notify = false): Promise<boolean> {
         return false;
     }
 
-    const generation = ++fetchGeneration;
-    const url = rawUrl.endsWith("/") ? `${rawUrl}users` : `${rawUrl}/users`;
+    const endpoint = new URL(rawUrl);
+    endpoint.pathname = endpoint.pathname.replace(/\/?$/, "/users");
+    endpoint.hash = "";
+    const url = endpoint.href;
+    const cacheKey = url === DEFAULT_API + "users" ? CACHE_KEY : CACHE_KEY + ":" + url;
+    if (restore) {
+        const saved = await DataStore.get<Record<string, RemoteBadge[]>>(cacheKey).catch(() => undefined);
+        if (!active || generation !== fetchGeneration) return false;
+        if (saved && typeof saved === "object") rebuildRegisteredBadges(saved);
+    }
     try {
         const res = await fetch(url);
-        if (!active || generation !== fetchGeneration || !res.ok) return false;
+        if (!active || generation !== fetchGeneration) return false;
+        if (!res.ok) throw new Error(`Badge request failed (${res.status}).`);
         const parsed = await res.json<{ users?: Record<string, RemoteBadge[]>; }>();
-        if (!active || generation !== fetchGeneration || !parsed?.users || typeof parsed.users !== "object") return false;
+        if (!active || generation !== fetchGeneration) return false;
+        if (!parsed?.users || typeof parsed.users !== "object" || Array.isArray(parsed.users))
+            throw new Error("Invalid badge list.");
 
-        rawUsers.clear();
-        for (const [uid, list] of Object.entries(parsed.users)) {
-            if (Array.isArray(list) && list.length) {
-                rawUsers.set(uid, list);
-            }
-        }
-        loadedFromRemote = true;
-        rebuildRegisteredBadges(true);
-        await DataStore.set(CACHE_KEY, Object.fromEntries(badgeCache));
+        rebuildRegisteredBadges(parsed.users);
+        await DataStore.set(cacheKey, Object.fromEntries(rawUsers));
         if (notify && active && generation === fetchGeneration) {
             showToast?.("Successfully refetched global badges!", "success");
         }
@@ -136,12 +140,15 @@ const settings = definePluginSettings({
     apiUrl: {
         type: OptionType.STRING,
         description: "API to use",
-        default: "https://badges.equicord.org/",
+        default: DEFAULT_API,
         restartNeeded: false,
         onChange() {
-            if (active) void loadBadges();
+            if (!active) return;
+            rawUsers.clear();
+            badgeCache.clear();
+            void loadBadges(false, true);
         },
-        isValid: value => !!value,
+        isValid: value => value.trim().startsWith("https://") && URL.canParse(value.trim()),
     },
     apiUrlPermission: {
         type: OptionType.COMPONENT,
@@ -182,10 +189,7 @@ const settings = definePluginSettings({
             const opt = BADGE_OPTIONS.find(o => o.value === action);
             if (!opt) return;
             settings.store[opt.value] = value === "true";
-            if (active) {
-                rebuildRegisteredBadges(loadedFromRemote);
-                void loadBadges();
-            }
+            if (active) rebuildRegisteredBadges();
         },
     },
     showCustom: { type: OptionType.BOOLEAN, description: "Show Custom Badges", default: true, restartNeeded: false, hidden: true },
@@ -234,29 +238,17 @@ definePlugin({
         },
     },
 
-    async start() {
+    start() {
         active = true;
-        loadedFromRemote = false;
-
-        const saved = await DataStore.get<Record<string, RemoteBadge[]>>(CACHE_KEY);
-        if (!active) return;
-        if (saved && typeof saved === "object") {
-            rawUsers.clear();
-            for (const [uid, list] of Object.entries(saved)) {
-                if (Array.isArray(list)) rawUsers.set(uid, list);
-            }
-            rebuildRegisteredBadges(false);
-        }
         clearInterval(intervalId);
         intervalId = setInterval(() => {
             if (active) void loadBadges();
         }, REFRESH_MS);
-        void loadBadges();
+        void loadBadges(false, true);
     },
 
     stop() {
         active = false;
-        loadedFromRemote = false;
         fetchGeneration++;
         clearInterval(intervalId);
         intervalId = undefined;

@@ -36,6 +36,7 @@ pub const MENU_OWNER: &str = "ChatInputButtonAPI";
 static APPEND: AtomicUsize = AtomicUsize::new(0);
 static COMPOSER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static COMPOSER_CHANNEL: AtomicU64 = AtomicU64::new(0);
+pub(crate) static COMPOSER_CX: AtomicUsize = AtomicUsize::new(0);
 pub static MAIN_CHANNEL: AtomicU64 = AtomicU64::new(0);
 
 fn on_chat_button_click(arg: &'static str) {
@@ -94,13 +95,32 @@ fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
     for entry in entries {
         if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
             let (owner, id) = (entry.owner.as_str(), entry.id.as_str());
-            let rendered = crate::components::settings::tabs::plugins::render_extension_node(
+            let mut rendered = crate::components::settings::tabs::plugins::render_extension_node(
                 g,
                 "chat_button",
                 owner,
                 id,
                 &entry.meta["node"],
             );
+            let node = &entry.meta["node"];
+            if let Some(tooltip) = entry.meta["tooltip"].as_str().filter(|text| !text.trim().is_empty())
+                && node["type"] == "row"
+                && node["action"].is_null()
+                && node["children"].as_array().is_some_and(|children| {
+                    children
+                        .iter()
+                        .all(|item| matches!(item["type"].as_str(), Some("text" | "icon")))
+                })
+                && let Ok(arg) = gpui::interned(&format!("chat_button\x1f{owner}\x1f{id}"))
+            {
+                let cover = g.cover_button(
+                    arg,
+                    &tooltip.chars().take(160).collect::<String>(),
+                    0,
+                    on_chat_button_click,
+                );
+                rendered = g.child(rendered, cover);
+            }
             strip = g.child(strip, rendered);
             continue;
         }
@@ -1151,10 +1171,13 @@ core::arch::global_asm!(
     "eq_composer_entry:",
     "    adrp x16, {channel}",
     "    str x1, [x16, :lo12:{channel}]",
+    "    adrp x16, {cx}",
+    "    str x4, [x16, :lo12:{cx}]",
     "    adrp x16, {tramp}",
     "    ldr x16, [x16, :lo12:{tramp}]",
     "    br x16",
     channel = sym COMPOSER_CHANNEL,
+    cx = sym COMPOSER_CX,
     tramp = sym COMPOSER_TRAMP,
 );
 
@@ -1165,10 +1188,13 @@ core::arch::global_asm!(
     "_eq_composer_entry:",
     "    adrp x16, {channel}@PAGE",
     "    str x1, [x16, {channel}@PAGEOFF]",
+    "    adrp x16, {cx}@PAGE",
+    "    str x4, [x16, {cx}@PAGEOFF]",
     "    adrp x16, {tramp}@PAGE",
     "    ldr x16, [x16, {tramp}@PAGEOFF]",
     "    br x16",
     channel = sym COMPOSER_CHANNEL,
+    cx = sym COMPOSER_CX,
     tramp = sym COMPOSER_TRAMP,
 );
 
@@ -1181,7 +1207,9 @@ extern "C-unwind" fn compose(out: usize, pane: usize, channel: u64, a: usize, b:
     COMPOSER_CHANNEL.store(channel, Ordering::Relaxed);
     // SAFETY: set before the entry is patched.
     let original: Compose = unsafe { std::mem::transmute(COMPOSER_TRAMP.load(Ordering::Acquire)) };
+    let previous_cx = COMPOSER_CX.swap(c, Ordering::Relaxed);
     let built = original(out, pane, channel, a, b, c);
+    COMPOSER_CX.store(previous_cx, Ordering::Relaxed);
     native::ELEMENTS.set(previous);
     // SAFETY: Phoenix built the composer from this pane and its Context, the last argument, on the main thread.
     let _ = std::panic::catch_unwind(|| unsafe { super::composer::remember(pane, channel, c) });
@@ -1310,6 +1338,9 @@ pub fn install(image: &Image) -> String {
         return format!("chat_bar: {err}");
     }
     std::mem::forget(hook);
+    if let Err(err) = crate::patches::better_upload_button::install_menu(image, row.render) {
+        crate::log(&format!("BetterUploadButton: {err}"));
+    }
     if row.children.is_none()
         && let Err(err) = native::install(image, &row)
     {
@@ -1409,6 +1440,8 @@ mod tests {
             let mut pins = Pins::open(&image, "chat_bar");
             pins.address("entry", row.render);
             pins.address("caller", row.caller);
+            let (attach, _) = crate::patches::better_upload_button::attach_row(&image, row.render).unwrap();
+            pins.address("attach_row", attach);
             pins.address("action_row", row.site);
             pins.address("append", row.append);
             if let Some(layout) = row.children {

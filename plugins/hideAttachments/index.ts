@@ -102,15 +102,12 @@ async function toggleMedia(channelId: string, messageId: string): Promise<void> 
     if (pending.has(messageId)) return;
     pending.add(messageId);
     try {
-        const message = await getContextMessage({ channelId, messageId });
-        if (!active || !message) return;
-
         if (hiddenIds.has(messageId)) {
             const saved = snapshots.get(messageId);
             const original = saved?.media ?? await getRestMessage(channelId, messageId);
-            if (!active) return;
+            if (!active || !original) return;
             updateMessage(channelId, messageId, {
-                ...(original ? mediaFields(original) : {}),
+                ...mediaFields(original),
                 __equicordHideMedia: false,
             });
             hiddenIds.delete(messageId);
@@ -120,7 +117,8 @@ async function toggleMedia(channelId: string, messageId: string): Promise<void> 
             return;
         }
 
-        if (!hasAnyMedia(message)) return;
+        const message = await getContextMessage({ channelId, messageId });
+        if (!active || !message || !hasAnyMedia(message)) return;
 
         rememberMedia(channelId, messageId, message);
         hiddenIds.add(messageId);
@@ -145,24 +143,27 @@ function hideIncomingMedia(data: Record<string, any>): Record<string, any> | und
     return { ...data, ...stripped };
 }
 
+function applyHiddenInChannel(channelId: string, seen?: Set<string>) {
+    if (!active || !hiddenIds.size) return;
+    for (const msg of MessageStore.getMessages(channelId, 256)) {
+        const mid = msg.id;
+        if (!mid || !hiddenIds.has(mid)) continue;
+        seen?.add(mid);
+        if (hasAnyMedia(msg)) {
+            rememberMedia(channelId, mid, msg);
+            updateMessage(channelId, mid, { ...stripMediaFrom(msg), __equicordHideMedia: true });
+        } else if (!msg.__equicordHideMedia) {
+            updateMessage(channelId, mid, { __equicordHideMedia: true });
+        }
+        attachHiddenAccessory(channelId, mid);
+    }
+}
+
 function applyHiddenToCachedMessages() {
-    if (hiddenIds.size === 0) return;
+    if (!hiddenIds.size) return;
     const seen = new Set<string>();
     for (const ch of ChannelStore.getChannels()) {
-        if (!ch?.id) continue;
-        const cid = String(ch.id);
-        for (const msg of MessageStore.getMessages(cid, 100)) {
-            const mid = typeof msg?.id === "string" ? msg.id : "";
-            if (!mid || !hiddenIds.has(mid)) continue;
-            seen.add(mid);
-            if (hasAnyMedia(msg)) {
-                rememberMedia(cid, mid, msg);
-                updateMessage(cid, mid, { ...stripMediaFrom(msg), __equicordHideMedia: true });
-            } else {
-                updateMessage(cid, mid, { __equicordHideMedia: true });
-            }
-            attachHiddenAccessory(cid, mid);
-        }
+        if (ch.id) applyHiddenInChannel(ch.id, seen);
     }
     for (const mid of hiddenIds) {
         if (!seen.has(mid)) {
@@ -219,6 +220,12 @@ definePlugin({
         }
         snapshots.clear();
         hiddenIds.clear();
+    },
+
+    gateway: {
+        "equicord:messages-loaded"({ channelId }: { channelId: string }) {
+            applyHiddenInChannel(channelId);
+        },
     },
 
     gatewayBefore: {

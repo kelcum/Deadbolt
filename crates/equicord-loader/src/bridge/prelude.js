@@ -139,7 +139,7 @@
         return false;
     };
 
-    const decorationFields = ["icon", "text", "color", "background", "size", "tooltip"];
+    const decorationFields = ["icon", "text", "color", "background", "size", "tooltip", "belowName"];
     const decorationKey = (row, identifier) => `${row.type}:${row.guildId}:${row.channelId}:${row.userId}:${identifier}`;
     const decorate = row => {
         const dm = row.type === "dm";
@@ -280,398 +280,6 @@
             ...(bodyBase64 !== null ? { bodyBase64 } : {}),
         }));
     });
-
-    let urlApis = null;
-    const getUrlApis = () => {
-        if (urlApis) return urlApis;
-        const wellFormed = text => String(text).replace(/[\uD800-\uDFFF]/gu, String.fromCharCode(0xfffd));
-    const hex = code => "%" + code.toString(16).toUpperCase().padStart(2, "0");
-    const escape = (text, extra) => wellFormed(text)
-        .replace(new RegExp(`[^\\x21-\\x7e]|[${extra}]`, "gu"), c => c.length === 1 && c < "\x80" ? hex(c.charCodeAt(0)) : encodeURIComponent(c));
-    const decodeForm = text => text.replace(/\+/g, " ").replace(/(?:%[\da-fA-F]{2})+/g, run => {
-        try {
-            return decodeURIComponent(run);
-        } catch {
-            return run;
-        }
-    });
-    const encodeForm = text => encodeURIComponent(wellFormed(text)).replace(/[!'()~]|%20/g, c => c === "%20" ? "+" : hex(c.charCodeAt(0)));
-
-    const paramLists = new WeakMap();
-    class URLSearchParams {
-        constructor(init = "") {
-            let list;
-            if (init instanceof URLSearchParams) list = [...init];
-            else if (init !== null && typeof init === "object") {
-                list = (Symbol.iterator in init ? [...init] : Object.entries(init)).map(pair => {
-                    if (pair.length !== 2) throw new TypeError("each pair needs a name and a value");
-                    return [wellFormed(pair[0]), wellFormed(pair[1])];
-                });
-            } else {
-                list = String(init).replace(/^\?/, "").split("&").filter(Boolean).map(pair => {
-                    const at = pair.indexOf("=");
-                    return at < 0 ? [decodeForm(pair), ""] : [decodeForm(pair.slice(0, at)), decodeForm(pair.slice(at + 1))];
-                });
-            }
-            paramLists.set(this, { list, update: null });
-        }
-        #changed() {
-            paramLists.get(this).update?.(this.toString());
-        }
-        get size() {
-            return paramLists.get(this).list.length;
-        }
-        append(name, value) {
-            paramLists.get(this).list.push([wellFormed(name), wellFormed(value)]);
-            this.#changed();
-        }
-        delete(name, value) {
-            const state = paramLists.get(this);
-            state.list = state.list.filter(([key, other]) => key !== String(name) || value !== undefined && other !== String(value));
-            this.#changed();
-        }
-        get(name) {
-            return paramLists.get(this).list.find(([key]) => key === String(name))?.[1] ?? null;
-        }
-        getAll(name) {
-            return paramLists.get(this).list.filter(([key]) => key === String(name)).map(([, value]) => value);
-        }
-        has(name, value) {
-            return paramLists.get(this).list.some(([key, other]) => key === String(name) && (value === undefined || other === String(value)));
-        }
-        set(name, value) {
-            const state = paramLists.get(this);
-            const at = state.list.findIndex(([key]) => key === String(name));
-            if (at < 0) state.list.push([wellFormed(name), wellFormed(value)]);
-            else {
-                state.list = state.list.filter(([key], index) => index <= at || key !== String(name));
-                state.list[at] = [wellFormed(name), wellFormed(value)];
-            }
-            this.#changed();
-        }
-        sort() {
-            paramLists.get(this).list.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
-            this.#changed();
-        }
-        forEach(fn, self) {
-            for (const [key, value] of this) fn.call(self, value, key, this);
-        }
-        *entries() {
-            for (const [key, value] of paramLists.get(this).list) yield [key, value];
-        }
-        *keys() {
-            for (const [key] of this.entries()) yield key;
-        }
-        *values() {
-            for (const [, value] of this.entries()) yield value;
-        }
-        [Symbol.iterator]() {
-            return this.entries();
-        }
-        toString() {
-            return paramLists.get(this).list.map(([key, value]) => `${encodeForm(key)}=${encodeForm(value)}`).join("&");
-        }
-    }
-
-    const ports = { "http:": "80", "https:": "443", "ws:": "80", "wss:": "443", "ftp:": "21", "file:": "" };
-    const dots = path => {
-        const segments = path.split("/").slice(1);
-        const out = [];
-        segments.forEach((segment, index) => {
-            const dot = segment.replace(/%2e/gi, ".");
-            const last = index === segments.length - 1;
-            if (dot === "..") {
-                out.pop();
-                if (last) out.push("");
-            } else if (dot === ".") {
-                if (last) out.push("");
-            } else out.push(segment);
-        });
-        return "/" + out.join("/");
-    };
-    const splitTail = text => {
-        const hashAt = text.indexOf("#");
-        const hash = hashAt < 0 ? null : text.slice(hashAt + 1);
-        if (hashAt >= 0) text = text.slice(0, hashAt);
-        const searchAt = text.indexOf("?");
-        const search = searchAt < 0 ? null : text.slice(searchAt + 1);
-        return [searchAt < 0 ? text : text.slice(0, searchAt), search, hash];
-    };
-    const authority = (parts, text) => {
-        const at = text.lastIndexOf("@");
-        if (at >= 0) {
-            const userinfo = text.slice(0, at);
-            const colon = userinfo.indexOf(":");
-            parts.username = escape(colon < 0 ? userinfo : userinfo.slice(0, colon), "\"#<>?`{}/:;=@[\\\\\\]^|");
-            parts.password = colon < 0 ? "" : escape(userinfo.slice(colon + 1), "\"#<>?`{}/:;=@[\\\\\\]^|");
-            text = text.slice(at + 1);
-        }
-        const match = /^(\[[^\]]*\]|[^:]*)(?::(.*))?$/s.exec(text);
-        if (!match) return false;
-        let [, hostname, port = ""] = match;
-        if (/[\s#%/:<>?@[\\\]^|]/.test(hostname.replace(/^\[|\]$/g, "").replace(/:/g, "")) || hostname.startsWith("[") && !/^\[[\da-fA-F:.]+\]$/.test(hostname)) return false;
-        if (!/^\d*$/.test(port) || port && Number(port) > 65535) return false;
-        if (parts.protocol in ports) {
-            hostname = hostname.toLowerCase();
-            if (!hostname && parts.protocol !== "file:") return false;
-        }
-        port = port && String(Number(port));
-        parts.hostname = hostname;
-        parts.port = port === ports[parts.protocol] ? "" : port;
-        return true;
-    };
-    const parseUrl = (input, base) => {
-        const text = String(input).replace(/^[\0-\x20]+|[\0-\x20]+$/g, "").replace(/[\t\n\r]/g, "");
-        const scheme = /^([a-zA-Z][a-zA-Z\d+.-]*):/.exec(text);
-        const parts = { protocol: "", username: "", password: "", hostname: null, port: "", pathname: "", search: "", hash: "", opaque: false };
-        let [rest, search, hash] = splitTail(scheme ? text.slice(scheme[0].length) : text);
-        if (scheme) parts.protocol = scheme[1].toLowerCase() + ":";
-        else {
-            if (!base) return null;
-            if (base.opaque && !text.startsWith("#")) return null;
-            Object.assign(parts, base, { hash: "" });
-        }
-        const special = parts.protocol in ports;
-        if (special) rest = rest.replace(/\\/g, "/");
-        if (scheme && special && parts.protocol !== "file:") {
-            const slashes = /^\/*/.exec(rest)[0].length;
-            const end = rest.indexOf("/", slashes);
-            if (!authority(parts, end < 0 ? rest.slice(slashes) : rest.slice(slashes, end))) return null;
-            rest = end < 0 ? "" : rest.slice(end);
-        } else if (rest.startsWith("//")) {
-            const end = rest.indexOf("/", 2);
-            parts.username = parts.password = "";
-            if (!authority(parts, end < 0 ? rest.slice(2) : rest.slice(2, end))) return null;
-            rest = end < 0 ? "" : rest.slice(end);
-        } else if (scheme) {
-            if (special) parts.hostname = "";
-            else parts.opaque = true;
-        } else if (rest) {
-            if (!rest.startsWith("/")) rest = base.pathname.slice(0, base.pathname.lastIndexOf("/") + 1) + rest;
-        } else {
-            rest = base.pathname;
-            if (search === null) search = base.search.slice(1) || null;
-        }
-        if (parts.opaque) parts.pathname = escape(rest.replace(/^\s+|\s+$/g, ""), "");
-        else if (special || rest) parts.pathname = escape(dots(rest.startsWith("/") ? rest : "/" + rest), "\"<>`{}");
-        else parts.pathname = "";
-        parts.search = search ? "?" + escape(search, special ? "\"#<>'" : "\"#<>") : "";
-        parts.hash = hash ? "#" + escape(hash, "\"<>`") : "";
-        return parts;
-    };
-
-    class URL {
-        #parts;
-        #params = new URLSearchParams();
-        constructor(url, base) {
-            const root = base === undefined ? undefined : parseUrl(base);
-            const parsed = root === null ? null : parseUrl(url, root);
-            if (!parsed) throw new TypeError(`Invalid URL: ${url}`);
-            this.#apply(parsed);
-        }
-        static canParse(url, base) {
-            return URL.parse(url, base) !== null;
-        }
-        static parse(url, base) {
-            try {
-                return new URL(url, base);
-            } catch {
-                return null;
-            }
-        }
-        #link() {
-            const state = paramLists.get(this.#params);
-            state.list = paramLists.get(new URLSearchParams(this.#parts.search)).list;
-            state.update = query => this.#parts.search = query ? "?" + query : "";
-        }
-        #apply(parsed) {
-            this.#parts = parsed;
-            this.#link();
-        }
-        get href() {
-            const { protocol, username, password, hostname, pathname, search, hash } = this.#parts;
-            const userinfo = username || password ? username + (password ? ":" + password : "") + "@" : "";
-            const authority = hostname === null ? "" : "//" + userinfo + this.host;
-            return protocol + authority + pathname + search + hash;
-        }
-        set href(value) {
-            const parsed = parseUrl(value);
-            if (!parsed) throw new TypeError(`Invalid URL: ${value}`);
-            this.#apply(parsed);
-        }
-        get origin() {
-            return this.#parts.protocol in ports && this.#parts.protocol !== "file:" ? `${this.protocol}//${this.host}` : "null";
-        }
-        get protocol() {
-            return this.#parts.protocol;
-        }
-        set protocol(value) {
-            const scheme = /^[a-zA-Z][a-zA-Z\d+.-]*/.exec(String(value))?.[0].toLowerCase();
-            const parsed = scheme && `${scheme}:` in ports === this.#parts.protocol in ports
-                && parseUrl(`${scheme}:${this.href.slice(this.#parts.protocol.length)}`);
-            if (parsed) this.#apply(parsed);
-        }
-        get username() {
-            return this.#parts.username;
-        }
-        set username(value) {
-            if (this.#parts.hostname) this.#parts.username = escape(value, "\"#<>?`{}/:;=@[\\\\\\]^|");
-        }
-        get password() {
-            return this.#parts.password;
-        }
-        set password(value) {
-            if (this.#parts.hostname) this.#parts.password = escape(value, "\"#<>?`{}/:;=@[\\\\\\]^|");
-        }
-        get host() {
-            return (this.#parts.hostname ?? "") + (this.#parts.port ? ":" + this.#parts.port : "");
-        }
-        set host(value) {
-            if (this.#parts.opaque) return;
-            const parts = { ...this.#parts };
-            if (authority(parts, String(value).split(/[/?#\\]/)[0])) this.#parts = parts;
-        }
-        get hostname() {
-            return this.#parts.hostname ?? "";
-        }
-        set hostname(value) {
-            if (this.#parts.opaque) return;
-            const parts = { ...this.#parts };
-            if (authority(parts, String(value).split(/[/?#\\:]/)[0] + (parts.port ? ":" + parts.port : ""))) this.#parts = parts;
-        }
-        get port() {
-            return this.#parts.port;
-        }
-        set port(value) {
-            const port = /^\d*/.exec(String(value))[0];
-            if (this.#parts.hostname && Number(port) <= 65535) this.#parts.port = port && String(Number(port)) !== ports[this.#parts.protocol] ? String(Number(port)) : "";
-        }
-        get pathname() {
-            return this.#parts.pathname;
-        }
-        set pathname(value) {
-            if (this.#parts.opaque) return;
-            const text = this.#parts.protocol in ports ? String(value).replace(/\\/g, "/") : String(value);
-            const path = text.replace(/[?#]/g, c => hex(c.charCodeAt(0)));
-            this.#parts.pathname = escape(dots(path.startsWith("/") ? path : "/" + path), "\"<>`{}");
-        }
-        get search() {
-            return this.#parts.search;
-        }
-        set search(value) {
-            const search = String(value).replace(/^\?/, "");
-            this.#parts.search = search ? "?" + escape(search, this.#parts.protocol in ports ? "\"#<>'" : "\"#<>") : "";
-            this.#link();
-        }
-        get searchParams() {
-            return this.#params;
-        }
-        get hash() {
-            return this.#parts.hash;
-        }
-        set hash(value) {
-            const hash = String(value).replace(/^#/, "");
-            this.#parts.hash = hash ? "#" + escape(hash, "\"<>`") : "";
-        }
-        toString() {
-            return this.href;
-        }
-        toJSON() {
-            return this.href;
-        }
-    }
-        urlApis = { URL, URLSearchParams };
-        return urlApis;
-    };
-
-    let codecApis = null;
-    const getCodecApis = () => {
-        if (codecApis) return codecApis;
-        const wellFormed = text => String(text).replace(/[\uD800-\uDFFF]/gu, String.fromCharCode(0xfffd));
-
-    class TextEncoder {
-        get encoding() {
-            return "utf-8";
-        }
-        encode(text = "") {
-            const bytes = [];
-            for (const char of wellFormed(text)) {
-                const code = char.codePointAt(0);
-                if (code < 0x80) bytes.push(code);
-                else if (code < 0x800) bytes.push(0xc0 | code >> 6, 0x80 | code & 63);
-                else if (code < 0x10000) bytes.push(0xe0 | code >> 12, 0x80 | code >> 6 & 63, 0x80 | code & 63);
-                else bytes.push(0xf0 | code >> 18, 0x80 | code >> 12 & 63, 0x80 | code >> 6 & 63, 0x80 | code & 63);
-            }
-            return new Uint8Array(bytes);
-        }
-    }
-
-    class TextDecoder {
-        #fatal;
-        #ignoreBOM;
-        constructor(label = "utf-8", { fatal = false, ignoreBOM = false } = {}) {
-            if (!/^\s*(utf-?8|unicode-1-1-utf-8)\s*$/i.test(label)) throw new RangeError(`unsupported encoding ${label}`);
-            this.#fatal = !!fatal;
-            this.#ignoreBOM = !!ignoreBOM;
-        }
-        get encoding() {
-            return "utf-8";
-        }
-        decode(input = new Uint8Array()) {
-            const bytes = ArrayBuffer.isView(input)
-                ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
-                : new Uint8Array(input);
-            let text = "";
-            for (let at = 0; at < bytes.length;) {
-                const lead = bytes[at];
-                const size = lead < 0x80 ? 1 : lead >= 0xc2 && lead < 0xe0 ? 2 : lead >= 0xe0 && lead < 0xf0 ? 3 : lead >= 0xf0 && lead < 0xf5 ? 4 : 0;
-                let code = size === 1 ? lead : lead & (0xff >> (size + 1));
-                let read = 1;
-                while (size > 1 && read < size && (bytes[at + read] & 0xc0) === 0x80) code = code << 6 | bytes[at + read++] & 63;
-                const valid = size > 0 && read === size && !(size === 3 && (code < 0x800 || code >= 0xd800 && code < 0xe000))
-                    && !(size === 4 && (code < 0x10000 || code > 0x10ffff));
-                if (!valid && this.#fatal) throw new TypeError("the data is not valid utf-8");
-                text += valid ? String.fromCodePoint(code) : String.fromCharCode(0xfffd);
-                at += valid ? size : Math.max(read, 1);
-            }
-            return !this.#ignoreBOM && text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
-        }
-    }
-
-    const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    const invalidCharacter = message => Object.assign(new Error(message), { name: "InvalidCharacterError" });
-    const btoa = data => {
-        const text = String(data);
-        if (/[^\0-\xff]/.test(text)) throw invalidCharacter("btoa takes Latin-1 text only");
-        let out = "";
-        for (let at = 0; at < text.length; at += 3) {
-            const [a, b, c] = [0, 1, 2].map(offset => text.charCodeAt(at + offset));
-            const word = a << 16 | (b || 0) << 8 | (c || 0);
-            out += BASE64[word >> 18] + BASE64[word >> 12 & 63]
-                + (Number.isNaN(b) ? "=" : BASE64[word >> 6 & 63]) + (Number.isNaN(c) ? "=" : BASE64[word & 63]);
-        }
-        return out;
-    };
-    const atob = data => {
-        let text = String(data).replace(/[\t\n\f\r ]/g, "");
-        if (text.length % 4 === 0) text = text.replace(/==?$/, "");
-        if (text.length % 4 === 1 || /[^A-Za-z\d+/]/.test(text)) throw invalidCharacter("atob got invalid base64");
-        let out = "";
-        let bits = 0;
-        let word = 0;
-        for (const char of text) {
-            word = word << 6 | BASE64.indexOf(char);
-            bits += 6;
-            if (bits >= 8) {
-                bits -= 8;
-                out += String.fromCharCode(word >> bits & 0xff);
-            }
-        }
-        return out;
-    };
-        codecApis = { TextEncoder, TextDecoder, atob, btoa };
-        return codecApis;
-    };
 
     const schedule = repeat => (fn, delay, ...args) => {
         if (typeof fn !== "function") throw new TypeError("expected a function");
@@ -1008,7 +616,7 @@
             await cloudRequest("upload", { type, quiet: !showToast });
         },
         status: () => syncOp("status"),
-        getCloudUrl: () => new (getUrlApis().URL)(syncOp("status").url),
+        getCloudUrl: () => new URL(syncOp("status").url),
         checkCloudUrlCsp: async () => true,
         areLocalSettingsDirty: () => syncOp("dirty"),
         markLocalSettingsDirty() {
@@ -1087,6 +695,7 @@
         user: id => queryStore("user", String(id)),
         guild: id => queryStore("guild", String(id)),
         guilds: () => queryStore("guilds") ?? [],
+        guildSettings: () => queryStore("guildSettings") ?? [],
         channel: id => queryStore("channel", String(id)),
         channels: guildId => queryStore("channels", guildId ? String(guildId) : "") ?? [],
         cachedDmSummaries: () => queryStore("cachedDmSummaries") ?? [],
@@ -1096,15 +705,41 @@
         relationship: userId => queryStore("relationship", String(userId)),
         friends: () => queryStore("relationships", "1") ?? [],
         blocked: () => queryStore("relationships", "2") ?? [],
+        pendingRequests: () => [...(queryStore("relationships", "3") ?? []), ...(queryStore("relationships", "4") ?? [])],
         voiceState: userId => queryStore("voiceState", String(userId)),
         voiceChannelUsers: channelId => queryStore("voiceChannelUsers", String(channelId)) ?? [],
+        voiceStates: () => queryStore("voiceStates") ?? [],
         presence: userId => queryStore("presence", String(userId)),
+        presenceByActivity: activityId => queryStore("presenceByActivity", String(activityId)),
         messages: (channelId, limit = 50) => queryStore("messages", String(channelId), String(limit)) ?? [],
         message: (channelId, messageId) => queryStore("message", String(channelId), String(messageId)),
         frecency: () => JSON.parse(host.frecencyOp("get", "")) ?? undefined,
         loadFrecency: async () => stores.frecency()
             ?? JSON.parse(host.frecencyOp("set", String((await request("GET")("/users/@me/settings-proto/2")).body?.settings ?? ""))),
+        async setFavoriteGif(item) {
+            const url = "/users/@me/settings-proto/2";
+            const latest = (await request("GET")(url)).body?.settings;
+            if (!latest) throw new Error("Could not refresh favourites");
+            host.frecencyOp("set", latest);
+            const settings = host.frecencyOp("encodeFavoriteGif", JSON.stringify(item));
+            if (settings === "invalid") throw new Error("Could not update favourites");
+            if (!settings) return;
+            const result = await request("PATCH")({ url, body: { settings } });
+            if (!result.ok) throw new Error("Could not save favourites");
+            host.frecencyOp("merge", settings);
+        },
+        async reorderFavoriteEmojis(order) {
+            const current = (await stores.loadFrecency()).favoriteEmojis.emojis;
+            if (!Array.isArray(order) || current.length !== order.length ||
+                JSON.stringify([...current].sort()) !== JSON.stringify([...order].sort())) throw new Error("Favorites changed. Reopen the list.");
+            if (current.every((item, i) => item === order[i])) return;
+            const settings = host.frecencyOp("encodeEmojiOrder", JSON.stringify(order));
+            if (!settings) throw new Error("Invalid emoji order");
+            await request("PATCH")({ url: "/users/@me/settings-proto/2", body: { settings } });
+            host.frecencyOp("merge", settings);
+        },
         profile: (userId, guildId) => queryStore("profile", String(userId), guildId ? String(guildId) : ""),
+        profilePronouns: () => queryStore("profilePronouns") ?? {},
     });
 
     const generateId = () => host.generateId();
@@ -1242,7 +877,7 @@
         };
         const file = Object.freeze({
             name: filename, size, type: mimeType, lastModified: Date.now(),
-            bytes, arrayBuffer: async () => (await bytes()).buffer, text: async () => new (getCodecApis().TextDecoder)().decode(await bytes()),
+            bytes, arrayBuffer: async () => (await bytes()).buffer, text: async () => new TextDecoder().decode(await bytes()),
         });
         return Object.freeze({ id: option, filename, size, mimeType, isImage: mimeType.startsWith("image/"), isVideo: false, item: Object.freeze({ file, platform: 1 }) });
     };
@@ -1441,10 +1076,10 @@
         "onMouseEnterCapture", "onMouseLeaveCapture",
     ];
 
-    const surfaceElement = (id, surface, bounds, nativeId, ancestors) => {
+    const surfaceElement = (id, surface, bounds, nativeId, ancestors, nativeKey) => {
         const instance = { bounds, ancestors, value: null };
         instance.value = Object.freeze({
-            id, surface, nativeId,
+            id, surface, nativeId, nativeKey: nativeKey ?? undefined,
             contains(node) {
                 return node === instance.value || surfaceRecords.get(node)?.ancestors.includes(id) === true;
             },
@@ -1457,7 +1092,7 @@
         return instance;
     };
 
-    const eventSurfaceElement = ({ id, surface, bounds, nativeId }, ancestors) => {
+    const eventSurfaceElement = ({ id, surface, bounds, nativeId, nativeKey }, ancestors) => {
         const mounted = surfaceElements.get(id);
         if (mounted) return mounted.value;
         const existing = surfaceTargets.get(id)?.deref();
@@ -1466,7 +1101,7 @@
             existing.ancestors = ancestors;
             return existing.value;
         }
-        const instance = surfaceElement(id, surface, bounds, nativeId, ancestors);
+        const instance = surfaceElement(id, surface, bounds, nativeId, ancestors, nativeKey);
         surfaceTargets.set(id, new WeakRef(instance));
         releaseSurfaceTarget.register(instance, id);
         return instance.value;
@@ -1611,7 +1246,7 @@
         const suppliedInvalid = Array.isArray(message.invalidEmojis) ? message.invalidEmojis : null;
         if (suppliedValid && suppliedInvalid) return;
         const supplied = new Set([...(suppliedValid ?? []), ...(suppliedInvalid ?? [])].map(emoji => String(emoji.id)));
-        const matches = [...String(message.content ?? "").matchAll(/\\[\s\S]|(`+)[\s\S]*?\1|<(a?):(\w+):(\d+)>/g)].filter(match => match[4]);
+        const matches = [...String(message.content ?? "").matchAll(/\\[\s\S]|(```[\s\S]*?```|``[\s\S]*?``|`[\s\S]*?`)|<(a?):(\w+):(\d+)>/g)].filter(match => match[4]);
         const known = new Map();
         let resolved = false;
         if (matches.length) {
@@ -1803,11 +1438,18 @@
                     host.saveFile(id, String(defaultName), String(content));
                 });
             },
-            saveBytes(defaultName, bytes) {
+            attachImage(channelId, bytes) {
                 return new Promise((resolve, reject) => {
                     const id = host.requestId();
                     requests.set(id, { resolve, reject, file: "save" });
-                    host.saveBytes(id, String(defaultName), bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+                    host.attachImage(id, String(channelId), bytes);
+                });
+            },
+            saveBytes(defaultName, bytes, options = {}) {
+                return new Promise((resolve, reject) => {
+                    const id = host.requestId();
+                    requests.set(id, { resolve, reject, file: "save" });
+                    host.saveBytes(id, String(defaultName), bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), options?.openText === true, options === true);
                 });
             },
             zipSync(files, { level = 6 } = {}) {
@@ -1954,8 +1596,8 @@
                         toast: data?.toast || undefined,
                     };
                 const id = JSON.parse(host.notificationOp("show", JSON.stringify(payload)));
-                const { onClick, onClose } = typeof data === "string" ? {} : (data ?? {});
-                if (id === null || (typeof onClick !== "function" && typeof onClose !== "function")) return;
+                const { onClick, onClose, onContextMenu } = typeof data === "string" ? {} : (data ?? {});
+                if (id === null || ![onClick, onClose, onContextMenu].some(handler => typeof handler === "function")) return;
                 if (!notificationsListening) {
                     notificationsListening = true;
                     listen("after")("equicord:notification-click", event => {
@@ -1963,12 +1605,13 @@
                         if (click) guard("notification", () => click());
                     });
                     listen("after")("equicord:notification-close", event => {
-                        const close = notificationCallbacks.get(event?.id)?.onClose;
+                        const callbacks = notificationCallbacks.get(event?.id);
                         notificationCallbacks.delete(event?.id);
-                        if (close) guard("notification", () => close());
+                        if (event?.contextMenu && callbacks?.onContextMenu) guard("notification", () => callbacks.onContextMenu());
+                        if (callbacks?.onClose) guard("notification", () => callbacks.onClose());
                     });
                 }
-                notificationCallbacks.set(id, { onClick, onClose });
+                notificationCallbacks.set(id, { onClick, onClose, onContextMenu });
                 if (notificationCallbacks.size > 64) notificationCallbacks.delete(notificationCallbacks.keys().next().value);
             },
             openLog() {
@@ -2235,6 +1878,9 @@
             }
             const messageAccessories = Object.freeze({
                 ...accessorySlot,
+                refresh(messageId) {
+                    host.extensionOp("refreshMessageAccessories", JSON.stringify({ messageId }));
+                },
                 addMessageAccessory(id, render, position, onAction) {
                     if (typeof render !== "function") throw new TypeError("expected a message accessory renderer");
                     const key = String(id);
@@ -2423,39 +2069,75 @@
             });
             const profileSectionFactories = new Map();
             const profileCollectionFactories = new Map();
+            const profileTabFactories = new Map();
             let stopRenderingProfileSections;
-            function answerProfileSections({ userId, isSideBar, request, factories }) {
-                for (const [owner, id, isCollection] of factories) {
+            function answerProfileSections({ userId, isSideBar, isModal = false, request, factories }) {
+                for (const [owner, id, isCollection, isTab = false, isSelected = false] of factories) {
                     if (owner !== manifest.name) continue;
-                    const render = (isCollection ? profileCollectionFactories : profileSectionFactories).get(id);
+                    const render = (isTab ? profileTabFactories : isCollection ? profileCollectionFactories : profileSectionFactories).get(id);
                     if (!render) continue;
                     void (async () => {
                         let node = null;
+                        let label;
                         try {
-                            const props = isCollection ? { user: stores.user(userId) ?? { id: userId }, isSideBar } : { userId, isSideBar };
-                            node = JSON.stringify(toUiNode(await render(props)));
+                            const props = isCollection || isTab ? { user: stores.user(userId) ?? { id: userId }, userId, isSideBar, isModal } : { userId, isSideBar, isModal };
+                            if (isTab) props.isSelected = isSelected;
+                            let result = isTab ? await render(props, request) : await render(props);
+                            if (isTab && result && typeof result === "object" && !result.type && "content" in result) {
+                                label = typeof result.label === "string" ? result.label.trim() : "";
+                                if (!label) throw new TypeError("A profile tab needs a nonempty label.");
+                                result = result.content;
+                            }
+                            node = JSON.stringify(toUiNode(result));
                         } catch (error) {
-                            log.error(`Failed to render profile ${isCollection ? "collection" : "section"}: ${id}`, error);
+                            log.error(`Failed to render profile ${isTab ? "tab" : isCollection ? "collection" : "section"}: ${id}`, error);
                         }
-                        host.extensionOp("profileSectionResult", JSON.stringify({ userId, isSideBar, isCollection, request, id, node: node ? JSON.parse(node) : null }));
+                        host.extensionOp("profileSectionResult", JSON.stringify({ userId, isSideBar, isModal, isCollection, isTab, request, id, label, node: node ? JSON.parse(node) : null }));
                     })();
                 }
             }
             function stopProfileRenderingWhenEmpty() {
-                if (profileSectionFactories.size || profileCollectionFactories.size) return;
+                if (profileSectionFactories.size || profileCollectionFactories.size || profileTabFactories.size) return;
                 stopRenderingProfileSections?.();
                 stopRenderingProfileSections = undefined;
             }
+            const profileTabs = Object.freeze({
+                refresh(userId, id = manifest.name) {
+                    host.extensionOp("refreshProfileTab", JSON.stringify({ userId, id }));
+                },
+                addProfileTab(id, label, render, priority = 0, isVisible) {
+                    if (typeof id !== "string" || !id.trim() || typeof label !== "string" || !label.trim() || typeof render !== "function") {
+                        throw new TypeError("A profile tab needs an id, a label and a render function.");
+                    }
+                    if (isVisible !== undefined && typeof isVisible !== "function") throw new TypeError("Profile tab visibility must be a function.");
+                    profileTabFactories.set(id, async (props, request) => {
+                        if (!isVisible) return render(props);
+                        if (!await isVisible(props)) return null;
+                        if (!props.isSelected) return { type: "text", text: "Loading...", color: "muted" };
+                        const selection = JSON.stringify({ id, request, userId: props.userId });
+                        if (!JSON.parse(host.extensionOp("profileTabSelected", selection)).ok) return null;
+                        return render(props);
+                    });
+                    stopRenderingProfileSections ??= listen("after")("equicord:render-profile-sections", answerProfileSections);
+                    const encodedPriority = Math.abs(priority) === Infinity ? String(priority) : priority;
+                    host.extensionOp("addProfileSection", JSON.stringify({ id, label: label.trim(), priority: encodedPriority, isTab: true }));
+                },
+                removeProfileTab(id) {
+                    if (!profileTabFactories.delete(id)) return false;
+                    stopProfileRenderingWhenEmpty();
+                    return Boolean(JSON.parse(host.extensionOp("removeProfileSection", JSON.stringify({ id, isTab: true }))).ok);
+                },
+            });
             const profileSectionSlot = makeSlot("profile_section");
             const profileSections = Object.freeze({
                 ...profileSectionSlot,
-                addProfileSection(id, render, priority = 0) {
+                addProfileSection(id, render, priority = 0, includeModal = false) {
                     if (typeof render !== "function") return profileSectionSlot.add(...arguments);
                     id = String(id);
                     profileSectionFactories.set(id, render);
                     stopRenderingProfileSections ??= listen("after")("equicord:render-profile-sections", answerProfileSections);
                     const encodedPriority = Math.abs(priority) === Infinity ? String(priority) : priority;
-                    host.extensionOp("addProfileSection", JSON.stringify({ id, priority: encodedPriority }));
+                    host.extensionOp("addProfileSection", JSON.stringify({ id, priority: encodedPriority, includeModal }));
                 },
                 removeProfileSection(id, target) {
                     id = String(id);
@@ -2518,11 +2200,13 @@
                 const answers = data.answers[manifest.name] = {};
                 const context = enrichClick({
                     navId: data.navId,
+                    isSearchResult: data.isSearchResult,
                     selectedText: data.selectedText,
                     activityId: data.activityId,
                     applicationId: data.applicationId,
                     roleId: data.roleId,
                     emojiId: data.emojiId,
+                    soundId: data.soundId,
                     stickerId: data.stickerId,
                     attachmentId: data.attachmentId,
                     channelId: data.channelId,
@@ -2554,11 +2238,13 @@
                 if (!patches.size && !globalPatches.size) return;
                 const context = enrichClick({
                     navId: data.navId,
+                    isSearchResult: data.isSearchResult,
                     selectedText: data.selectedText,
                     activityId: data.activityId,
                     applicationId: data.applicationId,
                     roleId: data.roleId,
                     emojiId: data.emojiId,
+                    soundId: data.soundId,
                     stickerId: data.stickerId,
                     attachmentId: data.attachmentId,
                     channelId: data.channelId,
@@ -2760,6 +2446,7 @@
                         if (!headerBarRendering) {
                             headerBarRendering = true;
                             listen("after")("equicord:render-header-bar", renderButtons);
+                            listen("after")("equicord:channel-select", renderButtons);
                         }
                         renderButtons();
                         return () => headerBarFactories.get(id)?.render === render && remove(id);
@@ -2779,6 +2466,7 @@
                 serverList: makeSlot("server_list"),
                 nicknameIcons,
                 profileSections,
+                profileTabs,
                 profileCollections,
                 modals: Object.freeze({
                     alert(title, body = "") {
@@ -2841,7 +2529,14 @@
                                 const handler = o.onAction;
                                 unsubAction = listen("after")("equicord:modal-action", payload => {
                                     if (!payload || payload.owner !== manifest.name || payload.id !== id) return;
-                                    guard(`modal:${id}:action`, () => handler(String(payload.action ?? ""), payload.value));
+                                    guard(`modal:${id}:action`, async () => {
+                                        try {
+                                            await handler(String(payload.action ?? ""), payload.value, payload.pointer);
+                                        } catch (error) {
+                                            host.modalOp("actionFailed", JSON.stringify({ id }));
+                                            throw error;
+                                        }
+                                    });
                                 });
                             }
                             unsubClose = listen("after")("equicord:modal-close", payload => {
@@ -2863,6 +2558,7 @@
                             return Object.freeze({
                                 id,
                                 native: Boolean(res?.native),
+                                previewPng: bytes => host.modalPreview?.(id, bytes) ?? null,
                                 update(next = {}) {
                                     const upd = JSON.parse(host.modalOp("updateCustom", JSON.stringify({
                                         id,
@@ -3101,7 +2797,7 @@
                             else log.warn(`could not play ${original.audio.slice(0, 100)}: ${message}`);
                         },
                     });
-                    send("load", p.id, original);
+                    send(options?.analyze ? "analyze" : "load", p.id, original);
                 };
                 const destroy = () => {
                     if (!p.id) return;
@@ -3146,6 +2842,7 @@
                     get type() { return p.current.type; },
                     get duration() { return read("duration"); },
                     get time() { return read("time"); },
+                    get samples() { return read("samples"); },
                     set time(value) { player.seek(value); },
                     get paused() { return read("paused"); },
                     set paused(value) { value ? player.pause() : player.play(); },
@@ -3241,18 +2938,28 @@
         },
     });
     define("equicord", equicord);
-    define("console", Object.freeze({ ...log, log: log.info, debug: log.info }));
+    const consoleMethod = level => (...args) => {
+        if (settingsOp("get", "plugins.ConsoleJanitor.enabled").value === true) {
+            const filter = Settings.plugins.ConsoleJanitor;
+            const message = typeof args[0] === "string" ? args[0] : "";
+            const source = /^\[([^\]]+)\]/.exec(message)?.[1] ?? manifest.name;
+            if (filter.disableSpotifyLogger !== false && source === "Spotify") return;
+            if (/^(?:Window state not initialized|AppCrashedFatalReport: getLastCrash not supported\.|Tried getting Dispatch instance before instantiated|Slow dispatch on |\[analytics\] failed to send analytics events query: )/.test(message)) return;
+            if (filter.disableLoggers && !(filter.allowLevel?.[level] ?? (level === "error"))) {
+                const allowed = filter.whitelistedLoggers ?? "GatewaySocket; Routing/Utils";
+                if (!allowed.split(";").some(name => name.trim() === source)) return;
+            }
+        }
+        host.log(level === "warn" || level === "error" ? level : "info", args.map(format).join(" "));
+    };
+    define("console", Object.freeze(Object.fromEntries(
+        ["info", "warn", "error", "log", "debug", "trace"].map(level => [level, consoleMethod(level)])
+    )));
     define("setTimeout", schedule(false));
     define("setInterval", schedule(true));
     define("clearTimeout", cancel);
     define("clearInterval", cancel);
     define("fetch", fetch);
-    defineLazy("URL", () => getUrlApis().URL);
-    defineLazy("URLSearchParams", () => getUrlApis().URLSearchParams);
-    defineLazy("TextEncoder", () => getCodecApis().TextEncoder);
-    defineLazy("TextDecoder", () => getCodecApis().TextDecoder);
-    defineLazy("atob", () => getCodecApis().atob);
-    defineLazy("btoa", () => getCodecApis().btoa);
 
     // Native-backed Intl.DateTimeFormat polyfill (QuickJS lacks ICU/IANA timezones).
     const WEEKDAYS_LONG = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -3379,18 +3086,26 @@
         DateTimeFormat.prototype.format = function (input) {
             return this.formatToParts(input).map(p => p.value).join("");
         };
-        return Object.freeze({ DateTimeFormat });
+        function supportedValuesOf(key) {
+            if (key !== "timeZone") throw new RangeError("Unsupported Intl key: " + key);
+            return (native.listTimeZones?.() ?? ["UTC"]).sort();
+        }
+        return Object.freeze({ DateTimeFormat, supportedValuesOf });
     };
-    defineLazy("Intl", buildIntl);
+    if (typeof Intl === "undefined") defineLazy("Intl", buildIntl);
 
     return {
-        toolboxLabels() {
+        toolboxRows() {
             const { toolboxActions: source } = plugin ?? {};
             toolboxActions.clear();
-            for (const [label, run] of Object.entries((typeof source === "function" ? source() : source) ?? {})) {
-                if (label.trim() && typeof run === "function") toolboxActions.set(label, run);
+            const rows = [];
+            for (const [label, item] of Object.entries((typeof source === "function" ? source() : source) ?? {})) {
+                const run = typeof item === "function" ? item : item?.action;
+                if (!label.trim() || typeof run !== "function") continue;
+                toolboxActions.set(label, run);
+                rows.push([label, typeof item.checked === "boolean" ? item.checked : null]);
             }
-            return [...toolboxActions.keys()];
+            return JSON.stringify(rows);
         },
         toolboxClick: (label) => toolboxActions.get(label)?.(),
         ready: () => plugin !== null,
@@ -3462,8 +3177,12 @@
                 equicord.ui.nicknameIcons.addNicknameIcon(manifest.name, plugin.renderNicknameIcon.bind(plugin));
             }
             if (plugin.renderProfileSection) {
-                const { render, priority } = plugin.renderProfileSection;
-                equicord.ui.profileSections.addProfileSection(manifest.name, render.bind(plugin), priority);
+                const { render, priority, includeModal } = plugin.renderProfileSection;
+                equicord.ui.profileSections.addProfileSection(manifest.name, render.bind(plugin), priority, includeModal);
+            }
+            if (plugin.renderProfileTab) {
+                const { label, render, priority, isVisible } = plugin.renderProfileTab;
+                equicord.ui.profileTabs.addProfileTab(manifest.name, label, render.bind(plugin), priority, isVisible?.bind(plugin));
             }
             if (plugin.renderProfileCollection) {
                 const { render, priority } = plugin.renderProfileCollection;

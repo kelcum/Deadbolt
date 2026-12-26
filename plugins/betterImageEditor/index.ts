@@ -1,8 +1,9 @@
 import * as DataStore from "@api/DataStore";
-import { pickJson, saveJson } from "@api/Files";
+import { pickFiles, pickJson, saveBytes, saveJson } from "@api/Files";
+import { canvas, decode, encodeGif, encodePng } from "@api/Images";
 import { definePluginSettings } from "@api/Settings";
 import { EquicordDevs } from "@utils/constants";
-import { confirmAction } from "@utils/modal";
+import { confirmAction, openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -372,7 +373,182 @@ function handleCapturedImage(dataUrl: string, kind: Kind, trackApplied: boolean)
     });
 }
 
+function dataUrl(bytes: Uint8Array, mime: string) {
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    return `data:${mime};base64,${btoa(binary)}`;
+}
+
+async function openShelf(kind: Kind) {
+    let entries = (await readIndex()).filter(entry => entry.kind === kind);
+    let entry: Entry | undefined;
+    let frames: Equicord.ImageFrame[] = [];
+    let zoom = 100, x = 0, y = 0;
+    let rotation: 0 | 90 | 180 | 270 = 0;
+    let revision = 0;
+    let saving = false;
+    let previewTimer: number | undefined;
+    const ratio = kind.includes("BANNER") ? 2.5 : 1;
+
+    function shelf(): Equicord.UiNode {
+        return {
+            type: "stack", gap: 6,
+            children: [
+                { type: "button", id: "pick", action: "pick", label: "Add Original" },
+                ...entries.map(({ name, id, group }): Equicord.UiNode => ({
+                    type: "button", id, action: "edit:" + id, label: name + (group === "original" ? " (Original)" : " (Cropped)"),
+                })),
+            ],
+        };
+    }
+
+    function crop(image: Equicord.ImageFrame, width: number) {
+        const height = Math.round(width / ratio);
+        const sideways = rotation === 90 || rotation === 270;
+        const w = sideways ? image.height : image.width;
+        const h = sideways ? image.width : image.height;
+        const scale = Math.max(width / w, height / h) * zoom / 100;
+        const scaledWidth = Math.ceil(w * scale);
+        const scaledHeight = Math.ceil(h * scale);
+        return canvas(width, height, [{
+            image, width: scaledWidth, height: scaledHeight, rotate: rotation,
+            x: Math.round((width - scaledWidth) * (x + 100) / 200),
+            y: Math.round((height - scaledHeight) * (y + 100) / 200),
+        }]);
+    }
+
+    async function preview() {
+        const ticket = ++revision;
+        const png = await encodePng(await crop(frames[0], 256));
+        if (ticket !== revision) return;
+        const children: Equicord.UiNode[] = [{
+            type: "image", src: dataUrl(png, "image/png"), width: 256, height: Math.round(256 / ratio),
+        }];
+        for (const [id, label, value, markers] of [
+            ["zoom", "Zoom", zoom, [100, 150, 200, 300, 400]],
+            ["x", "Horizontal", x, [-100, 0, 100]],
+            ["y", "Vertical", y, [-100, 0, 100]],
+        ] as const) {
+            children.push({ type: "text", text: label }, { type: "slider", id, action: id, value, markers, stickToMarkers: false });
+        }
+        modal.update({
+            body: { type: "stack", gap: 6, children },
+            footer: [{ label: "Back", action: "back" }, { label: "Rotate", action: "rotate" }, { label: "Save As", action: "save" }],
+        });
+    }
+
+    const modal = openModal({
+        title: "Saved " + kindName(kind),
+        body: shelf(),
+        onClose() {
+            clearTimeout(previewTimer);
+            revision++;
+        },
+        async onAction(action, value) {
+            if (saving) return;
+            clearTimeout(previewTimer);
+            try {
+                if (action === "back") {
+                    revision++;
+                    frames = [];
+                    entry = undefined;
+                    entries = (await readIndex()).filter(item => item.kind === kind);
+                    modal.update({ body: shelf(), footer: [] });
+                    return;
+                }
+                if (action === "pick" || action.startsWith("edit:")) {
+                    const ticket = ++revision;
+                    let selected = entries.find(item => item.id === action.slice(5));
+                    let bytes: Uint8Array | undefined;
+                    let name = "", mime = "";
+                    if (action === "pick") {
+                        const file = (await pickFiles({ accept: ".png,.jpg,.jpeg,.gif,.webp" }))?.[0];
+                        if (!file || ticket !== revision) return;
+                        name = file.name;
+                        const extension = name.toLowerCase().split(".").pop()?.replace("jpeg", "jpg");
+                        mime = Object.keys(EXTENSIONS).find(type => EXTENSIONS[type] === extension) ?? "";
+                        if (!mime) return;
+                        bytes = file.bytes;
+                    } else if (selected) {
+                        const original = await libraryStore.get<string>(fileKey(selected.id));
+                        if (isDataUrl(original)) bytes = decodeDataUrlInfo(original)?.bytes;
+                    }
+                    if (!bytes || ticket !== revision) return;
+                    const decoded = await decode(bytes);
+                    if (!decoded.length || ticket !== revision) return;
+                    if (mime) selected = await addDataUrl(dataUrl(bytes, mime), kind, "original", settings.store.librarySize, name) ?? undefined;
+                    if (!selected || ticket !== revision) return;
+                    entry = selected;
+                    frames = decoded;
+                    const saved = settings.store.rememberCrop ? entry.crop : undefined;
+                    zoom = Math.max(100, Math.min(400, Number(saved?.zoomRatio) * 100 || 100));
+                    x = Math.max(-100, Math.min(100, Number(saved?.offsetRatio?.x) * 100 || 0));
+                    y = Math.max(-100, Math.min(100, Number(saved?.offsetRatio?.y) * 100 || 0));
+                    rotation = ([90, 180, 270] as const).find(n => n === saved?.imageRotation) ?? 0;
+                } else if (!entry) return;
+                else if (action === "zoom") zoom = Number(value);
+                else if (action === "x") x = Number(value);
+                else if (action === "y") y = Number(value);
+                else if (action === "rotate") rotation = ((rotation + 90) % 360) as typeof rotation;
+                else if (action === "save") {
+                    saving = true;
+                    try {
+                        const output: Equicord.ImageFrame[] = [];
+                        const ticket = ++revision;
+                        const width = Math.min(ratio === 1 ? 512 : 1000, Math.floor(4000 * Math.sqrt(ratio / frames.length)));
+                        for (const frame of frames) {
+                            if (ticket !== revision) return;
+                            const rendered = await crop(frame, width);
+                            rendered.delay = frame.delay;
+                            output.push(rendered);
+                        }
+                        const animated = output.length > 1;
+                        const bytes = animated ? await encodeGif(output) : await encodePng(output[0]);
+                        if (ticket !== revision || !await saveBytes(kind.toLowerCase() + (animated ? ".gif" : ".png"), bytes)) return;
+                        const id = entry.id;
+                        if (settings.store.rememberCrop) await queued(async () => {
+                            const stored = await readIndex();
+                            const source = stored.find(item => item.id === id);
+                            if (!source) return;
+                            source.crop = { zoomRatio: zoom / 100, imageRotation: rotation, offsetRatio: { x: x / 100, y: y / 100 } };
+                            await writeIndex(stored);
+                        });
+                        modal.close();
+                        handleCapturedImage(dataUrl(bytes, animated ? "image/gif" : "image/png"), kind, false);
+                    } finally {
+                        saving = false;
+                    }
+                    return;
+                } else return;
+                if (action === "zoom" || action === "x" || action === "y") {
+                    revision++;
+                    previewTimer = setTimeout(() => {
+                        void preview().catch(() => showToast?.("Could not preview this crop.", "danger"));
+                    }, 90);
+                } else await preview();
+            } catch {
+                showToast?.("Could not process this image.", "danger");
+            }
+        },
+    });
+}
+
 const settings = definePluginSettings({
+    pictures: {
+        type: OptionType.COMPONENT,
+        displayName: "Saved Pictures",
+        render(): Equicord.UiNode {
+            return {
+                type: "row", wrap: true, gap: 6,
+                children: Object.entries(KIND_NAMES).map(([id, name]) => ({
+                    type: "button", id, label: name[0].toUpperCase() + name.slice(1), action: id, size: "small",
+                })),
+            };
+        },
+        onAction(action) {
+            if (Object.hasOwn(KIND_NAMES, action)) void openShelf(action);
+        },
+    },
     librarySize: {
         type: OptionType.SLIDER,
         description: "How many pictures to keep on each shelf.",
@@ -477,7 +653,7 @@ const GUILD_PATCH_RE = /^\/guilds\/\d+(?:\?|$)/;
 
 definePlugin({
     name: "BetterImageEditor",
-    description: "Keeps a shelf of your pictures in the avatar and banner editor, and remembers how you cropped each one.",
+    description: "Save pictures, reopen previous crops and export avatars and banners.",
     authors: [EquicordDevs.heart_menace],
     settings,
 

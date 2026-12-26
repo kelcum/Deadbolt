@@ -1,5 +1,8 @@
+import { refreshMemberListDecorators } from "@api/MemberListDecorators";
+import { refreshMessageDecorations } from "@api/MessageDecorations";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, GuildStore, PermissionStore, SelectedChannelStore, UserStore } from "@api/Stores";
+import { registerStyle } from "@api/Styles";
 import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -23,6 +26,21 @@ interface TagConfig {
 
 type TagConfigMap = Record<TagName, TagConfig>;
 
+let removeStyle: (() => void) | undefined;
+
+function refreshTags() {
+    refreshMemberListDecorators();
+    refreshMessageDecorations();
+}
+
+function updateAppTag() {
+    removeStyle?.();
+    removeStyle = settings.store.dontShowBotTag || settings.store.noAppsAllowed
+        ? registerStyle("more-user-tags-app", "#header-app-tag-* { display: none; }")
+        : undefined;
+    refreshTags();
+}
+
 function getTagConfigs(): TagConfigMap {
     const saved: Partial<Record<TagName, Partial<TagConfig>>> = settings.store.tagSettings ?? {};
     const out = {} as TagConfigMap;
@@ -41,6 +59,7 @@ function updateTagConfig(name: TagName, patch: Partial<TagConfig>): void {
     const current = getTagConfigs();
     current[name] = { ...current[name], ...patch };
     settings.store.tagSettings = current as any;
+    refreshTags();
 }
 
 function getTag(user: any, channel: any, isChat: boolean, message?: any): string | null {
@@ -51,7 +70,7 @@ function getTag(user: any, channel: any, isChat: boolean, message?: any): string
 
     const configs = getTagConfigs();
     const ownerId = GuildStore.getGuild(channel.guild_id ?? "")?.owner_id;
-    const perms = PermissionStore.computePermissions(channel, user.id) ?? 0n;
+    const perms = PermissionStore.computePermissions(channel, user.id, message?.member?.roles) ?? 0n;
 
     for (const tag of TAG_DEFS) {
         if (isChat ? !configs[tag.name].showInChat : !configs[tag.name].showInNotChat) continue;
@@ -71,6 +90,7 @@ function getTag(user: any, channel: any, isChat: boolean, message?: any): string
 
 const settings = definePluginSettings({
     dontShowForBots: {
+        onChange: refreshTags,
         description: "Don't show extra tags for bots (excluding webhooks)",
         type: OptionType.BOOLEAN,
         default: false,
@@ -79,9 +99,10 @@ const settings = definePluginSettings({
         description: "Only show extra tags for bots / Hide [APP] text",
         type: OptionType.BOOLEAN,
         default: false,
-        restartNeeded: true,
+        onChange: updateAppTag,
     },
     showWebhookTagFully: {
+        onChange: refreshTags,
         description: "Show Webhook tag in followed channels like announcements",
         type: OptionType.BOOLEAN,
         default: false,
@@ -90,7 +111,7 @@ const settings = definePluginSettings({
         description: "Replaces app for bot",
         type: OptionType.BOOLEAN,
         default: false,
-        restartNeeded: true,
+        onChange: updateAppTag,
     },
     tagSettings: {
         type: OptionType.COMPONENT,
@@ -159,16 +180,28 @@ definePlugin({
     tags: ["Appearance", "Chat"],
     authors: [Devs.Cyn, Devs.TheSun, Devs.RyanCaoDev, Devs.LordElias, Devs.AutumnVN, EquicordDevs.Hen, EquicordDevs.meowabyte],
     settings,
+    start: updateAppTag,
+    stop() {
+        removeStyle?.();
+        removeStyle = undefined;
+    },
     renderNicknameIcon({ userId }) {
         const text = getTag(UserStore.getUser(userId), ChannelStore.getChannel(SelectedChannelStore.getChannelId() ?? ""), false);
         return text && { type: "badge", text, color: "#ffffff", bg: "#5865f2" };
     },
     renderMessageDecoration({ message, channel }) {
         const text = getTag(message.author, channel, true, message);
-        return text && { type: "badge", text, color: "#ffffff", bg: "#5865f2" };
+        const badges: Equicord.UiNode[] = [];
+        if (message.author?.bot && settings.store.noAppsAllowed && !settings.store.dontShowBotTag)
+            badges.push({ type: "badge", text: "BOT", color: "#ffffff", bg: "#5865f2" });
+        if (text) badges.push({ type: "badge", text, color: "#ffffff", bg: "#5865f2" });
+        return badges.length ? badges : null;
     },
-    renderMemberListDecorator({ user }) {
-        const text = getTag(user, ChannelStore.getChannel(SelectedChannelStore.getChannelId() ?? ""), false);
+    renderMemberListDecorator({ user, type, guildId }) {
+        if (type === "dm") return null;
+        const channel = ChannelStore.getChannel(SelectedChannelStore.getChannelId() ?? "");
+        const context = guildId && channel?.guild_id !== guildId ? { id: guildId, guild_id: guildId } : channel;
+        const text = getTag(user, context, false);
         return text ? { text, color: "#ffffff", background: "#5865f2" } : null;
     },
 });

@@ -1,35 +1,40 @@
 import { definePluginSettings } from "@api/Settings";
 import { Devs, EquicordDevs } from "@utils/constants";
-import { getDebugInfo } from "@utils/native";
+import { getDebugInfo, setDevBanner } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const DEFAULT_FMT = "{equicordIcon} Equicord {equicordVersion} ({equicordHash})";
 
 let formatError: string | null = null;
+let active = false;
 
-function formatBanner(template: string): string {
+function formatBanner(template: string, keepIconTokens = false): string {
     const info = getDebugInfo?.();
     const shortHash = info?.gitHash ? info.gitHash.slice(0, 9) : "unknown";
-    return template
-        .replace(/\{discordIcon\}/g, "◈")
-        .replace(/\{devbannerIcon\}/g, "⚙")
-        .replace(/\{equicordIcon\}/g, "◆")
-        .replace(/\{clientIcon\}/g, "▣")
-        .replace(/\{electronIcon\}/g, "⚛")
-        .replace(/\{chromiumIcon\}/g, "◎")
-        .replace(/\{buildChannel\}/g, "Phoenix")
-        .replace(/\{buildNumber\}/g, info?.equicordVersion || "dev")
-        .replace(/\{buildHash\}/g, shortHash)
+    const channel = info?.buildChannel || "Phoenix";
+    const formatted = template
+        .replace(/\{buildChannel\}/g, channel === "ptb" ? "PTB" : channel[0].toUpperCase() + channel.slice(1))
+        .replace(/\{buildNumber\}/g, info?.clientVersion?.split(".").pop() || "Unknown")
+        .replace(/\{buildHash\}/g, info?.buildId?.split("-")[0].slice(0, 9) || "Unknown")
+        .replace(/\{equicordName\}/g, "Equicord")
         .replace(/\{equicordVersion\}/g, info?.equicordVersion || "dev")
         .replace(/\{equicordHash\}/g, shortHash)
         .replace(/\{equicordPlatform\}/g, info ? `${info.os}/${info.arch}` : "Phoenix")
         .replace(/\{clientName\}/g, "Discord Phoenix")
-        .replace(/\{clientVersion\}/g, info?.equicordVersion || "dev")
+        .replace(/\{clientVersion\}/g, info?.clientVersion ? `v${info.clientVersion}` : "Unknown")
         .replace(/\{equibopHash\}/g, "Not Supported")
         .replace(/\{equibopPlatform\}/g, "Phoenix")
         .replace(/\{electronVersion\}/g, "N/A (GPUI)")
         .replace(/\{chromiumVersion\}/g, "N/A (GPUI)")
         .replace(/\\n|\{newline\}/g, "\n");
+    if (keepIconTokens) return formatted;
+    return formatted
+        .replace(/\{discordIcon\}/g, "◈")
+        .replace(/\{devbannerIcon\}/g, "⚙")
+        .replace(/\{equicordIcon\}/g, "◆")
+        .replace(/\{clientIcon\}/g, "▣")
+        .replace(/\{electronIcon\}/g, "⚛")
+        .replace(/\{chromiumIcon\}/g, "◎");
 }
 
 const settingVariables = [
@@ -38,10 +43,11 @@ const settingVariables = [
     "{devbannerIcon} - Dev banner icon",
     "{buildChannel} - Discord build channel (e.g. Stable)",
     "{buildNumber} - Discord build number (e.g. 123456)",
-    "{buildHash} - Discord build hash (e.g. 123456789)",
+    "{buildHash} - Phoenix build ID",
     "",
     "Equicord Variables:",
     "{equicordIcon} - Equicord icon",
+    "{equicordName} - Equicord name",
     "{equicordVersion} - Version of Equicord (e.g. 1.0.0)",
     "{equicordHash} - Equicord build hash (e.g. 123456789)",
     "{equicordPlatform} - Platform Equicord is running on (e.g. Dev Build)",
@@ -72,7 +78,6 @@ const settings = definePluginSettings({
     format: {
         type: OptionType.COMPONENT,
         default: DEFAULT_FMT as string,
-        restartNeeded: true,
         render(): Equicord.UiNode {
             const current = settings.store.format;
             return {
@@ -90,7 +95,7 @@ const settings = definePluginSettings({
                         type: "input",
                         id: "dev-banner-fmt",
                         value: current,
-                        placeholder: "{buildChannel} {buildNumber} ({buildHash}) | {equicordName} {equicordVersion} ({equicordHash})",
+                        placeholder: DEFAULT_FMT,
                         action: "set-format",
                     },
                     ...(formatError
@@ -107,18 +112,27 @@ const settings = definePluginSettings({
             }
             formatError = null;
             settings.store.format = value;
+            if (active) showBanner();
         },
     },
 });
 
+function showBanner() {
+    active = true;
+    setDevBanner?.(formatBanner(settings.store.format, true));
+}
+
 definePlugin({
     name: "DiscordDevBanner",
-    description: "Enables the Discord developer banner, in which displays the build-ID",
+    description: "Shows Discord and Equicord build information above the user panel.",
     tags: ["Appearance", "Console", "Developers"],
     authors: [EquicordDevs.KrystalSkull, Devs.thororen],
     settings,
 
+    start: showBanner,
     stop() {
+        active = false;
+        setDevBanner?.(null);
         formatError = null;
     },
 });

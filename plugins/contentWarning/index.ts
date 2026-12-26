@@ -1,6 +1,7 @@
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import { EquicordDevs } from "@utils/constants";
+import { setContentWarnings } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const WORDS_KEY = "ContentWarning_words";
@@ -8,8 +9,15 @@ const LEGACY_WORDS_KEY = "ContentWarning_flaggedWords";
 
 let flaggedWords: string[] = [];
 let started = false;
+let native = false;
+let generation = 0;
+
+function publish() {
+    if (started) native = setContentWarnings?.(flaggedWords, settings.store.onClick) === true;
+}
 
 function persistWords(): void {
+    publish();
     void DataStore.set(WORDS_KEY, flaggedWords);
 }
 
@@ -54,21 +62,21 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Only show trigger content on click instead of hover",
         default: false,
+        onChange: publish,
     },
 });
 
-function hasTriggerWord(text: string): boolean {
-    if (!text || flaggedWords.length === 0) return false;
-    return flaggedWords.some(w => w.length > 0 && text.includes(w));
-}
-
-function maskTriggeredMessage(data: Record<string, any>) {
-    if (typeof data?.content !== "string" || !data.content) return;
-    if (data.content.startsWith("||") && data.content.endsWith("||")) return;
-    if (hasTriggerWord(data.content)) {
-        const escaped = data.content.replace(/\|\|/g, "\\|\\|");
-        return { ...data, content: `||${escaped}||` };
-    }
+function hasTriggerWord(message: Record<string, any>): boolean {
+    const matches = (text: unknown) => typeof text === "string" && flaggedWords.some(word => word && text.includes(word));
+    return matches(message.content)
+        || matches(message.referenced_message?.content)
+        || matches(message.poll?.question?.text)
+        || message.poll?.answers?.some((answer: any) => matches(answer?.poll_media?.text))
+        || message.embeds?.some((embed: any) => matches(embed?.title) || matches(embed?.description)
+            || matches(embed?.author?.name) || matches(embed?.footer?.text)
+            || embed?.fields?.some((field: any) => matches(field?.name) || matches(field?.value)))
+        || message.attachments?.some((file: any) => matches(file?.filename) || matches(file?.description))
+        || message.message_snapshots?.some((snapshot: any) => snapshot?.message && hasTriggerWord(snapshot.message));
 }
 
 definePlugin({
@@ -79,10 +87,11 @@ definePlugin({
     settings,
 
     async start() {
+        const token = ++generation;
         started = true;
         const saved = await DataStore.get<string[]>(WORDS_KEY);
         const legacy = !saved ? await DataStore.get<string[]>(LEGACY_WORDS_KEY) : undefined;
-        if (!started) return;
+        if (!started || generation !== token) return;
         const source = Array.isArray(saved) ? saved : Array.isArray(legacy) ? legacy : [];
         const loaded = source.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
         for (const word of loaded) {
@@ -91,19 +100,20 @@ definePlugin({
             }
         }
         if (!saved && legacy) persistWords();
+        else publish();
     },
 
     stop() {
         started = false;
+        generation++;
+        if (native) setContentWarnings?.(null, false);
+        native = false;
         flaggedWords = [];
     },
 
-    gatewayBefore: {
-        MESSAGE_CREATE(data: Record<string, any>) {
-            return maskTriggeredMessage(data);
-        },
-        MESSAGE_UPDATE(data: Record<string, any>) {
-            return maskTriggeredMessage(data);
-        },
+    renderMessageAccessory({ message }) {
+        if (flaggedWords.length && hasTriggerWord(message)) {
+            return { type: "content_warning", onClick: settings.store.onClick };
+        }
     },
 });

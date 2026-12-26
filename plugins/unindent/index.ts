@@ -1,4 +1,7 @@
+import { updateMessage } from "@api/MessageUpdater";
+import { MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { createMessageDisplay } from "@utils/messageDisplay";
 import definePlugin from "@utils/types";
 
 function unindentContent(content: string): string {
@@ -25,15 +28,33 @@ function unindentIncoming(message: Record<string, any>) {
     if (next !== message.content) return { ...message, content: next };
 }
 
+const display = createMessageDisplay();
+
 definePlugin({
     name: "Unindent",
     description: "Trims leading indentation from codeblocks",
     authors: [Devs.Ven],
     isVencord: true,
     tags: ["Chat", "Utility"],
+    gateway: {
+        ...display.gateway,
+        "equicord:messages-loaded"({ channelId }: { channelId: string; }) {
+            for (const message of MessageStore.getMessages(channelId)) {
+                const next = unindentIncoming(message);
+                if (next) updateMessage(channelId, message.id, { content: next.content });
+            }
+        },
+    },
     gatewayBefore: {
         MESSAGE_CREATE: unindentIncoming,
         MESSAGE_UPDATE: unindentIncoming,
+    },
+    stop: display.restoreAll,
+    renderMessageAccessory({ message, channelId, messageId }) {
+        if (typeof message.content === "string") {
+            display.set(channelId, messageId, message.content, unindentContent(message.content));
+        }
+        return null;
     },
     onBeforeMessageSend(_, message) {
         unindent(message);

@@ -1,42 +1,30 @@
 import { ApplicationCommandInputType, ApplicationCommandOptionType, sendBotMessage } from "@api/Commands";
 import { addContextMenuItem, NavContextMenuPatchCallback } from "@api/ContextMenu";
-import { ChannelStore, GuildStore, MessageStore } from "@api/Stores";
-import { registerStyle } from "@api/Styles";
+import { ChannelStore, GuildStore, MessageStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import definePlugin from "@utils/types";
 
-const INROLE_CSS = `.vc-inrole-member-list {
-    max-height: 400px;
-    margin-top: 10px;
-    margin-bottom: 13px;
-    overflow-x: hidden;
-}
-.vc-inrole-modal-member {
-    margin: 11px 0;
-}
-.vc-inrole-header {
-    padding-top: 15px;
-}
-.vc-inrole-close {
-    margin-left: auto;
-}`;
-
+let panel: Equicord.CustomModalHandle | undefined;
 const channelToGuild = new Map<string, string>();
 const guildRoles = new Map<string, Map<string, string>>(); // guildId -> (roleId -> roleName)
-const guildMembers = new Map<string, Map<string, { name: string; roles: string[]; }>>();
+const guildMembers = new Map<string, Map<string, { name: string; nick?: string; roles: string[]; }>>();
 const cleanups: Array<() => void> = [];
 
 function recordMember(guildId: string, m: Record<string, any>): void {
-    if (typeof m?.user?.id !== "string") return;
+    const id = m?.user?.id ?? m?.user_id;
+    if (typeof id !== "string") return;
     let map = guildMembers.get(guildId);
     if (!map) {
         map = new Map();
         guildMembers.set(guildId, map);
     }
-    map.set(m.user.id, {
-        name: m.nick || m.user.global_name || m.user.username || m.user.id,
-        roles: Array.isArray(m.roles) ? m.roles.map(String) : [],
+    const user = m.user ?? UserStore.getUser(id);
+    const previous = map.get(id);
+    map.set(id, {
+        name: user?.global_name || user?.username || previous?.name || id,
+        nick: m.nick === undefined ? previous?.nick : m.nick,
+        roles: Array.isArray(m.roles) ? m.roles.map(String) : previous?.roles ?? [],
     });
 }
 
@@ -105,7 +93,7 @@ function getMembersInRole(guildId: string, roleId: string): Array<{ id: string; 
     const found: Array<{ id: string; name: string }> = [];
     for (const [uid, member] of members.entries()) {
         if (roleId === guildId || member.roles.includes(roleId)) {
-            found.push({ id: uid, name: member.name });
+            found.push({ id: uid, name: member.nick || member.name });
         }
     }
     return found;
@@ -141,7 +129,11 @@ function showRoleMembers(guildId: string, roleId: string): void {
             }],
         }];
 
-    openModal({
+    panel?.close();
+    const modal = openModal({
+        onClose() {
+            if (panel === modal) panel = undefined;
+        },
         title: `Members of role @${roleName} (${found.length})`,
         size: "md",
         body: {
@@ -153,6 +145,7 @@ function showRoleMembers(guildId: string, roleId: string): void {
             children: listChildren,
         },
     });
+    if (modal.native) panel = modal;
 }
 
 const messageContextMenuPatch: NavContextMenuPatchCallback = (children, { channelId, guildId, messageId }) => {
@@ -162,7 +155,8 @@ const messageContextMenuPatch: NavContextMenuPatchCallback = (children, { channe
     const roleMatches = typeof content === "string" ? Array.from(content.matchAll(/<@&(\d+)>/g)) : [];
     if (!roleMatches.length) return;
     const roles = getRolesMap(resolvedGuildId);
-    const matchedRoleId = roleMatches.map(m => m[1]).find(id => roles.has(id)) ?? roleMatches[0][1];
+    const matchedRoleId = roleMatches.map(m => m[1]).find(id => roles.has(id));
+    if (!matchedRoleId) return;
     children.push({
         id: "vc-view-inrole",
         label: "View Members in Role",
@@ -172,7 +166,7 @@ const messageContextMenuPatch: NavContextMenuPatchCallback = (children, { channe
 
 definePlugin({
     name: "InRole",
-    description: "Know who is in a role with the role context menu or /inrole command (read plugin info!)",
+    description: "List cached members of a role from its context menu or /inrole.",
     authors: [Devs.nin0dev],
     tags: ["Commands", "Roles"],
 
@@ -183,7 +177,6 @@ definePlugin({
     start() {
         hydrateFromStores();
         cleanups.push(
-            registerStyle("vc-inrole", INROLE_CSS),
             addContextMenuItem("dev-context", {
                 id: "vc-view-inrole",
                 label: "View Members in Role",
@@ -198,6 +191,8 @@ definePlugin({
     },
 
     stop() {
+        panel?.close();
+        panel = undefined;
         for (const off of cleanups.splice(0)) off();
         channelToGuild.clear();
         guildRoles.clear();
@@ -205,13 +200,29 @@ definePlugin({
     },
 
     gateway: {
-        READY(data: { guilds?: Record<string, any>[]; }) {
-            if (Array.isArray(data?.guilds)) {
-                for (const g of data.guilds) recordGuild(g);
+        READY(data: { guilds?: Record<string, any>[]; merged_members?: Record<string, any>[][]; }) {
+            channelToGuild.clear();
+            guildRoles.clear();
+            guildMembers.clear();
+            if (!Array.isArray(data?.guilds)) return;
+            for (const [index, guild] of data.guilds.entries()) {
+                recordGuild(guild);
+                const members = data.merged_members?.[index];
+                if (guild?.id && Array.isArray(members)) {
+                    for (const member of members) recordMember(guild.id, member);
+                }
             }
         },
         GUILD_CREATE(g: Record<string, any>) {
             recordGuild(g);
+        },
+        GUILD_DELETE({ id, unavailable }: { id: string; unavailable?: boolean; }) {
+            if (unavailable) return;
+            guildRoles.delete(id);
+            guildMembers.delete(id);
+            for (const [channel, guild] of channelToGuild) {
+                if (guild === id) channelToGuild.delete(channel);
+            }
         },
         CHANNEL_CREATE(ch: Record<string, any>) {
             if (typeof ch?.id === "string" && typeof ch?.guild_id === "string") {

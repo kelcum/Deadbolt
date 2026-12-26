@@ -2,7 +2,7 @@
 // every version.dll function and forward each to the real System32 version.dll.
 
 use std::ffi::c_void;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -26,11 +26,14 @@ fn system_path() -> Option<Vec<u16>> {
 }
 
 fn real(name: &[u8]) -> *const c_void {
-    static VER: OnceLock<usize> = OnceLock::new();
-    let module = *VER.get_or_init(|| {
+    // Callers can hold the loader lock, so none may wait for another one's LoadLibraryW.
+    static VER: AtomicUsize = AtomicUsize::new(0);
+    let mut module = VER.load(Ordering::Acquire);
+    if module == 0 {
         // SAFETY: a null-terminated path to the real version.dll.
-        system_path().map_or(0, |path| unsafe { LoadLibraryW(path.as_ptr()) as usize })
-    });
+        module = system_path().map_or(0, |path| unsafe { LoadLibraryW(path.as_ptr()) as usize });
+        VER.store(module, Ordering::Release);
+    }
     if module == 0 {
         return std::ptr::null();
     }

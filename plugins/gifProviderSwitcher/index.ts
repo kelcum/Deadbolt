@@ -1,10 +1,15 @@
+import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption } from "@api/Commands";
 import { addGifPickerButton, updateGifPickerButton } from "@api/GifPicker";
+import { isPluginEnabled } from "@api/PluginManager";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
+import { SelectedChannelStore } from "@api/Stores";
 import * as Storage from "@api/Storage";
 import { getLegacyUserSetting } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
+import { insertTextIntoChatInputBox } from "@utils/discord";
 import { log } from "@utils/Logger";
+import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { readPublicKlipyGifs } from "./klipyWeb";
@@ -469,8 +474,12 @@ async function onPickerAction(event: Equicord.UiClickEvent): Promise<void> {
     const item = pickerItems.find(item => item.id === event.value);
     if (!item) return;
     const channelId = event.channelId;
-    if (!channelId || channelId === "0") {
+    if (!channelId || channelId === "0" || SelectedChannelStore.getChannelId() !== channelId) {
         showToast?.("Could not find the channel to send this GIF.", "critical");
+        return;
+    }
+    if (isPluginEnabled("GifPaste") || event.shiftKey) {
+        insertTextIntoChatInputBox(item.url);
         return;
     }
     const term = pickerQuery.trim();
@@ -521,6 +530,56 @@ definePlugin({
     authors: [Devs.Lunascape, Devs.Ven],
     isVencord: true,
     settings,
+
+    commands: [{
+        name: "tenor",
+        description: "Search your GIF providers and insert a GIF into the draft",
+        inputType: ApplicationCommandInputType.BUILT_IN,
+        options: [{ name: "query", description: "Search GIFs", type: ApplicationCommandOptionType.STRING, required: true }],
+        execute(args, { channel }) {
+            const term = findOption(args, "query", "").trim();
+            if (!term) return;
+            let closed = false;
+            let results: GifItem[] = [];
+            const modal = openModal({
+                title: `GIFs for ${term}`,
+                body: { type: "text", text: "Searching..." },
+                onClose() { closed = true; },
+                onAction(action) {
+                    const item = results.find(gif => gif.id === action);
+                    if (!active || closed || !item) return;
+                    if (SelectedChannelStore.getChannelId() !== channel.id) {
+                        showToast?.("Switch back to the original channel to insert this GIF.", "danger");
+                        return;
+                    }
+                    closed = true;
+                    insertTextIntoChatInputBox(item.url);
+                    modal.close();
+                },
+            });
+            const providers = selectedProviders();
+            void Promise.allSettled(providers.map(provider => searchProvider(provider, term, 20))).then(pages => {
+                if (!active || closed) return;
+                results = interleave(pages, 20);
+                if (!results.length) {
+                    const failed = pages.every(page => page.status === "rejected");
+                    modal.update({ body: { type: "text", text: failed ? "GIF search failed." : "No GIFs found." } });
+                    return;
+                }
+                modal.update({ body: {
+                    type: "scroll", maxHeight: 440, gap: 8,
+                    children: results.map((item): Equicord.UiNode => ({
+                        type: "row", align: "center", gap: 10, action: item.id,
+                        children: [
+                            ...(item.preview ? [{ type: "image" as const, src: item.preview, width: 96, height: 72, radius: 4 }] : []),
+                            { type: "text", text: item.title, flexGrow: 1 },
+                            { type: "button", id: item.id, label: "Insert", action: item.id },
+                        ],
+                    })),
+                } });
+            });
+        },
+    }],
 
     start() {
         active = true;

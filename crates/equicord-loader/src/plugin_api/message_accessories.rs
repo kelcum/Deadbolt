@@ -29,6 +29,7 @@ struct RenderedRow {
     pending: HashMap<FactoryId, Pending>,
     nodes: HashMap<FactoryId, Value>,
     props: Value,
+    revealed: bool,
 }
 
 #[derive(Default)]
@@ -66,8 +67,31 @@ pub(crate) fn invalidate_slot(slot: &'static str, channel: u64, message: u64) ->
         return false;
     };
     row.sent = None;
+    row.revealed = false;
     row.pending.clear();
     true
+}
+
+pub(crate) fn refresh_accessories(message: Option<&str>) {
+    let Ok(message) = message.map(str::parse::<u64>).transpose() else {
+        return;
+    };
+    let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(RenderCache { rows, .. }) = cache.as_mut() else {
+        return;
+    };
+    let mut redraw = false;
+    for (&(slot, _, id), row) in rows {
+        if slot == ACCESSORY && message.is_none_or(|value| value == id) {
+            row.sent = None;
+            row.pending.clear();
+            redraw = true;
+        }
+    }
+    drop(cache);
+    if redraw {
+        super::message_decorations::request_redraw();
+    }
 }
 
 pub(crate) fn refresh_decorations(author: Option<&str>) {
@@ -97,6 +121,51 @@ pub(crate) struct AccessoryChild {
     pub entry: Option<ExtensionEntry>,
 }
 
+pub(crate) fn custom_timestamp(channel: u64, message: u64) -> Option<String> {
+    let cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    let row = cache.as_ref()?.rows.get(&(DECORATION, channel, message))?;
+    let (_, node) = row.nodes.iter().find(|((owner, _), _)| owner == "CustomTimestamps")?;
+    node["children"]
+        .as_array()?
+        .iter()
+        .find(|child| child["id"] == "custom-time")?["text"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+pub(crate) fn hides_message(channel: u64, message: u64) -> bool {
+    let cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    cache
+        .as_ref()
+        .and_then(|cache| cache.rows.get(&(ACCESSORY, channel, message)))
+        .is_some_and(|row| row.nodes.values().any(|node| node["type"] == "hide_message"))
+}
+
+pub(crate) fn content_warning(channel: u64, message: u64) -> Option<bool> {
+    let cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    let row = cache.as_ref()?.rows.get(&(ACCESSORY, channel, message))?;
+    if row.revealed {
+        return None;
+    }
+    row.nodes
+        .values()
+        .filter(|node| node["type"] == "content_warning")
+        .filter_map(|node| node["onClick"].as_bool())
+        .max()
+}
+
+pub(crate) fn reveal([channel, message]: [u64; 2], app: *mut core::ffi::c_void) {
+    let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(row) = cache
+        .as_mut()
+        .and_then(|cache| cache.rows.get_mut(&(ACCESSORY, channel, message)))
+    {
+        row.revealed = true;
+    }
+    drop(cache);
+    crate::components::gpui::Gpui::notify_current_view(app);
+}
+
 pub(crate) fn resolve(
     channel: u64,
     message: u64,
@@ -106,10 +175,11 @@ pub(crate) fn resolve(
     let (resolved, request) = render(ACCESSORY, channel, message, entries, &Value::Null, |mut entry, node| {
         let position = entry.meta["position"].as_f64();
         let entry = if is_factory(&entry) {
-            node.map(|node| {
-                entry.meta["node"] = node.clone();
-                entry
-            })
+            node.filter(|node| !matches!(node["type"].as_str(), Some("hide_message" | "content_warning")))
+                .map(|node| {
+                    entry.meta["node"] = node.clone();
+                    entry
+                })
         } else {
             Some(entry)
         };
@@ -127,6 +197,35 @@ pub(crate) fn resolve(
         crate::api::state::hydrate_accessory_history(channel, message);
     }
     resolved
+        .into_iter()
+        .filter(|child| !child.entry.as_ref().is_some_and(is_reactor))
+        .collect()
+}
+
+fn is_reactor(entry: &ExtensionEntry) -> bool {
+    entry.owner == "WhoReacted" && entry.id == "WhoReacted"
+}
+
+// Reactor stacks belong inside the native pills. Never fall back to a second
+// reaction bar when the native view is unavailable.
+pub(crate) fn reaction_stack(channel: u64, message: u64, emoji: &str, burst: bool) -> Option<ExtensionEntry> {
+    let [entries] = super::extensions::visible_matching([ACCESSORY], is_reactor);
+    let mut entry = entries.into_iter().next()?;
+    let cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    let row = cache.as_ref()?.rows.get(&(ACCESSORY, channel, message))?;
+    let node = row.nodes.get(&factory_id(&entry))?;
+
+    entry.meta["node"] = node["children"]
+        .as_array()?
+        .iter()
+        .find(|group| {
+            let Some(key) = group["reactionKey"].as_str() else {
+                return false;
+            };
+            group["burst"] == burst && (key == emoji || key.split_once(':').is_some_and(|(_, id)| id == emoji))
+        })?
+        .clone();
+    Some(entry)
 }
 
 pub(crate) fn resolve_nodes(

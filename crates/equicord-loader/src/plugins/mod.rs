@@ -9,6 +9,7 @@ pub(crate) use define_plugin;
 pub mod build_expiry;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod devtools;
+mod download_all_attachments;
 #[cfg(windows)]
 pub mod equicord_toolbox;
 pub mod natives;

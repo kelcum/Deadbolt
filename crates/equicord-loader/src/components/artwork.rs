@@ -1,6 +1,6 @@
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::borrow::Cow;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 
 use crate::api::settings_model;
 use crate::components::gpui;
@@ -103,6 +103,35 @@ static MANA_LOAD: AtomicUsize = AtomicUsize::new(0);
 static ALLOCATE: AtomicUsize = AtomicUsize::new(0);
 static LOADED: AtomicBool = AtomicBool::new(false);
 
+fn snowflake(path: &str) -> Option<&'static [u8]> {
+    let name = path.strip_prefix("equicord/snowfall/")?;
+    static FRAMES: LazyLock<std::collections::HashMap<String, Vec<u8>>> = LazyLock::new(|| {
+        let mut frames = std::collections::HashMap::new();
+        for (shape, arms, branch) in [
+            (0, 6, "M12 12V1M8.5 4L12 7.5 15.5 4"),
+            (1, 8, "M12 12V1M10.5 4L12 5.5 13.5 4"),
+            (2, 6, "M12 12L10 6 12 1 14 6Z"),
+        ] {
+            let step = 360.0 / f64::from(arms);
+            let branches = (0..arms)
+                .map(|arm| {
+                    let angle = f64::from(arm) * step;
+                    format!(r#"<path transform="rotate({angle} 12 12)" d="{branch}"/>"#)
+                })
+                .collect::<String>();
+            for frame in 0..12 {
+                let angle = f64::from(frame) * step / 12.0;
+                let svg = format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="rotate({angle} 12 12)" fill="none" stroke="white" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">{branches}</g></svg>"#
+                );
+                frames.insert(format!("{shape}-{frame}.svg"), svg.into_bytes());
+            }
+        }
+        frames
+    });
+    FRAMES.get(name).map(Vec::as_slice)
+}
+
 #[repr(C)]
 struct Loaded {
     capacity: usize,
@@ -141,6 +170,8 @@ unsafe fn serve(req: &[u8], allocate: usize, sret: *mut Loaded) -> bool {
         bytes
     } else if !req.starts_with(b"equicord/") {
         return false;
+    } else if let Some(svg) = std::str::from_utf8(req).ok().and_then(snowflake) {
+        svg
     } else {
         match ASSETS.iter().find(|&&(name, _)| name.as_bytes() == req) {
             Some(&(_, asset)) => asset,
@@ -296,8 +327,13 @@ unsafe extern "C-unwind" fn eq_mana_artwork_load(
     unsafe { crate::utils::arm64::call_sret(tramp, sret.cast(), [path as usize, len, 0, 0, 0, 0, 0, 0]) }
 }
 
+#[cfg(test)]
+pub(super) fn has_runtime(path: &str) -> bool {
+    RUNTIME.read().unwrap().iter().any(|(name, _)| name == path)
+}
+
 pub fn has(path: &str) -> bool {
-    ASSETS.iter().any(|&(asset, _)| asset == path)
+    snowflake(path).is_some() || ASSETS.iter().any(|&(asset, _)| asset == path)
 }
 
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
@@ -312,7 +348,6 @@ pub fn add(path: impl Into<Cow<'static, str>>, bytes: impl Into<Arc<[u8]>>) {
 }
 
 /// Stops serving `path` and frees its bytes.
-#[cfg(any(target_os = "macos", test))]
 pub fn remove(path: &str) {
     RUNTIME
         .write()

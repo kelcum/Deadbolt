@@ -157,18 +157,19 @@ function modifyReaction(messageId: string, emojiPath: string, delta: number): vo
     const queue = loadQueue();
     const item = queue.find(m => m.id === phantom.itemId);
     if (!item) return;
-    const raw = decodeURIComponent(emojiPath);
+    let raw: string;
+    try {
+        raw = decodeURIComponent(emojiPath);
+    } catch {
+        return;
+    }
     const sep = raw.lastIndexOf(":");
     const emoji = sep > 0 ? { id: raw.slice(sep + 1), name: raw.slice(0, sep) } : { id: null, name: raw };
     const reactions = item.reactions ?? [];
     const idx = reactions.findIndex(r => r.emoji.name === emoji.name && r.emoji.id === emoji.id);
-    if (delta > 0) {
-        if (idx >= 0) reactions[idx].count += delta;
-        else reactions.push({ emoji, count: 1 });
-    } else if (idx >= 0) {
-        reactions[idx].count += delta;
-        if (reactions[idx].count <= 0) reactions.splice(idx, 1);
-    }
+    if ((delta > 0) === (idx >= 0)) return;
+    if (delta > 0) reactions.push({ emoji, count: 1 });
+    else reactions.splice(idx, 1);
     item.reactions = reactions;
     saveQueue(queue);
 

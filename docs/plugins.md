@@ -72,6 +72,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Check a user's permissions in a guild or channel | `PermissionStore.can` and `PermissionStore.computePermissions` from `@api/Stores`, with `PermissionsBits` from `@utils/constants` | `plugins/betterRoleContext` |
 | Check whether Phoenix's window is in the foreground | `WindowStore.isFocused` | `plugins/moyai` |
 | Read or watch the chat input's text by channel | `DraftStore.getDraft` and `DraftStore.getDrafts` from `@api/Stores`, the `equicord:draft-change` event | `plugins/draftNavigator` |
+| Count selected characters | `equicord:draft-change` includes `selected`. Selection changes without edits emit `equicord:draft-selection` with `channelId`, `selected` and `length` in UTF-16 units. | `plugins/characterCounter` |
 | Insert text at the cursor of the chat input, or replace the whole draft | `insertTextIntoChatInputBox` from `@utils/discord`, `equicord.composer.setDraft` | `plugins/quickMention` |
 | Read, watch or set streamer mode | `StreamerModeStore.enabled`, the `equicord:streamer-mode` event, `setStreamerMode` from `@utils/native` | `plugins/streamerModeOnStream` |
 | Draw users' banners behind their member list rows | `setMemberBanners` from `@utils/native` | `plugins/bannersEverywhere` |
@@ -129,7 +130,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Ask to join a server by invite code | `openInviteModal` from `@utils/discord` | `plugins/globalBadges` |
 | Add quick actions to Equicord Toolbox | `toolboxActions` in the manifest, or a function returning them to change labels each time the toolbox opens | `plugins/globalBadges`, `plugins/idleAutoRestart` |
 | Call into Rust | `@utils/native` | `plugins/silentTyping` |
-| Patch Phoenix's code | `patches` in the manifest | `plugins/noAccountGate` |
+| Patch Phoenix's code | `patches` in the manifest | |
 
 Not all of it works everywhere yet. The engine, the stores and toasts run on Windows and Linux. The message hooks and so slash commands, context menus, chat bar, message popover, header bar, user area and server list additions, `RestAPI`, `fetch`, desktop notifications, the typing hook, `WindowStore.isFocused` and the modifier keys of clicks are Windows only for now. Key, wheel, mouse up and aux click events work on Windows and Linux x64. `textInputFocused` reflects the last rendered frame. It is `null` when focus is unknown, including synthetic modifier events. Require `false` for shortcuts that could interrupt typing.
 
@@ -146,6 +147,7 @@ There are no Flux stores to read, so the loader keeps its own copy of the client
 - It only knows the members the gateway sent or Phoenix cached, not every member of a guild, and the last 50 messages per channel it saw, not the history Phoenix loads.
 - `PermissionStore.can` and `PermissionStore.computePermissions` apply Discord's rules from that copy: roles, the channel's overwrites (a thread uses its parent's), administrator and owner.
 - `getCachedUser` asks Phoenix's own user cache first on Windows, then this copy.
+- `PresenceStore.getPresenceByActivity(activityId)` returns a presence only when exactly one cached user has that activity ID. It returns `undefined` for missing or ambiguous IDs.
 
 `dispatchGatewayEvent(event, data)` makes Phoenix take in an event as if the gateway had sent it, only in this client, like a bot message only you see or a local edit. Phoenix takes it in on its gateway thread with the next frame or within half a second, whichever comes first. Nothing is sent to Discord for it. Plugins and the state copy see it like any other event. Only message, reaction, typing, presence, channel update and thread update events are taken. A channel or thread update replaces what Phoenix has, so pass the whole payload the gateway sent.
 
@@ -176,6 +178,8 @@ Call `migrateSettingFromStorage(key, storageKey, accepts)` from `@api/Settings` 
 
 ## Modals
 
+An `avatar` with an HTTPS `src` accepts an optional HTTPS `decorationSrc`. The decoration is centered over the avatar at 120% of its size.
+
 `openModal({ title, size, body, footer, onAction, onClose })` from `@utils/modal` shows Phoenix's modal and returns a handle with `update(next)` and `close()`. `body` is a tree of parts like a `COMPONENT` setting returns, `footer` is a list of buttons, and clicks and input in either go to `onAction(action, value)`. `size` is `sm`, `md`, `lg` or `xl`.
 
 `{ type: "user_mention", userId, name }` shows a custom GPUI @mention that opens the full profile. Pass the ID as a string. The name defaults to the ID. If profile opening is unavailable, the name appears as plain text.
@@ -200,7 +204,39 @@ The API is Equicord's: `userProfileBadges: [badge]` in the manifest, or `addProf
 
 ## Profile sections
 
-The API is Equicord's: `renderProfileSection: { render, priority }` in the manifest, or `addProfileSection(id, render, priority)` and `removeProfileSection(id)` from `@api/ProfileSections`. `render({ userId, isSideBar })` returns a UiNode, text or an array of them, or a promise of one, and its answer shows from the next frame on. Sections go under Member Since in the profile popout and the DM sidebar, higher priorities first, and not in the full profile. `isSideBar` is true in the DM sidebar. A render that throws is logged and skipped. `addProfileSection(id, meta, target)` with an object instead of a function adds a button to the profile like the other UI slots.
+Use `renderProfileSection: { render, priority }` in the manifest, or `addProfileSection(id, render, priority)` and `removeProfileSection(id)` from `@api/ProfileSections`. `render({ userId, isSideBar, isModal })` returns a UiNode, text or an array of them, or a promise of one, and its answer shows from the next frame on. Sections go under Member Since in the profile popout and the DM sidebar, higher priorities first. Set `includeModal: true` to include the full profile. `isSideBar` is true in the DM sidebar. A render that throws is logged and skipped. `addProfileSection(id, meta, target)` with an object instead of a function adds a button to the profile like the other UI slots.
+
+### Full profile tabs
+
+On Windows and Linux x86-64, the full profile shows plugin tabs in priority order, highest first. Return `null` to hide the tab for that user. Opening a profile starts on native content and discards any pending tab results from the previous visit. In the GPUI layout, click a native tab to return. In the Leyline layout, plugin tabs appear in a separate row and the Profile button returns to the native tabs.
+
+```ts
+renderProfileTab: {
+    label: "Details",
+    priority: 1,
+    render({ user }) {
+        return user.bot ? null : { type: "text", text: user.username ?? user.id };
+    },
+},
+```
+
+Return `{ label, content }` from `render` to override the tab name for this profile. For example, `{ label: items.length + " Items", content: items }` shows the count and rows from one render. Returning plain content uses the registered label again. Switching tabs refreshes both the old and new tabs with their current `isSelected` values. Late results from before the switch are ignored.
+
+For expensive content, supply `isVisible({ user })` alongside `render`. The tab shows its registered label when the check passes and calls `render` only while selected. Both callbacks receive `isSelected` and may return promises. If you switch away while `isVisible` is pending, the old check cannot start a render. Without a visibility check, the tab renders even when inactive so it can return a custom label or hide itself.
+
+For multiple tabs use `addProfileTab(id, label, render, priority, isVisible)` and `removeProfileTab(id)` from `@api/ProfileTabs`. Higher priorities appear first. IDs belong to the plugin. Manifest tabs use the plugin name as their ID.
+
+Rows and stacks share the modal layout options for padding, size, borders, backgrounds and hover. Set `action` for a left click and `contextAction` for a right click. Right clicks include the pointer position in `event.pointer` when available. These actions do not count toward the 64 control IDs available for buttons, switches and other controls in each tab.
+
+For square cover art, return an `image` node with an HTTPS `src`. The default size is 48 pixels with an 8 pixel corner radius. Set `size` from 1 to 128 and `radius` up to half the size.
+
+The tab body scrolls as one list. A `scroll` node inside a tab keeps its children, gap and padding. Its own scroll ID and height limits have no effect.
+
+Default and muted text, headings and icons follow the profile theme. Rows and stacks with a solid background use that background to choose the foreground. Explicit hex colors stay unchanged.
+
+Only the selected tab can send control events. Actions fire `equicord:extension-action` and then `equicord:extension-click` with slot `profile_tab`, the plugin owner, tab ID, profile user ID and action. The selected tab renders again after the click handler, so update its state before awaiting other work. Cache network results since renders can repeat.
+
+Call `refreshProfileTab(userId, id)` from `@api/ProfileTabs` when an asynchronous update finishes. Omit `id` for the manifest tab. Only your selected tab on that profile renders again. Refreshing does not send a click event.
 
 ## Member list decorators
 
@@ -257,7 +293,7 @@ When a plugin needs something only Rust can do, the Rust side registers a functi
 
 A manifest can carry byte patches. They are read at build time and applied by Rust before Phoenix runs, so they cannot be computed at run time. The loader puts the original bytes back when the plugin is turned off.
 
-- `{ find, skip: "load" }` keeps Phoenix from reaching the function that uses the string `find`. `plugins/noAccountGate` is one line of this.
+- `{ find, skip: "load" }` keeps Phoenix from reaching the function that uses the string `find`.
 - `{ find, match, replace }` writes `replace` over the bytes that `match` finds, with one pattern per platform. Always give a `find` string, so a match only counts in or next to the function that uses it. A pattern needs four fixed bytes in a row and has to match exactly once.
 
 A string anchor survives a Phoenix update far more often than a byte pattern. Use `skip` where it does the job.
@@ -286,3 +322,7 @@ Copy your bundle from `dist/plugins` into that folder. A file there replaces the
 - The plugin was tried in a running Phoenix. Say on which platform.
 - New Rust behind it follows [style.md](style.md) and comes with its locator test.
 - The title is `feat(plugins): ...`, see [CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests).
+
+## Testing GIF video previews
+
+GIF Collections uses FFmpeg to convert video previews. Add the directory containing the FFmpeg executable to your PATH, verify it with `ffmpeg -version`, then restart Phoenix so it inherits the updated PATH.

@@ -48,6 +48,12 @@ pub struct EditHistoryLine {
 #[derive(Clone, Debug, Default)]
 pub struct MessageRowOverride {
     pub hidden: bool,
+    manually_hidden: bool,
+    keyword_hidden: bool,
+    pub keyword_collapsed: bool,
+    pub keyword_expanded: bool,
+    blocked_hidden: bool,
+    local_hidden: bool,
     pub hide_media: bool,
     pub media_removed: bool,
     pub content: Option<String>,
@@ -69,6 +75,7 @@ pub struct MessageRowOverride {
 impl MessageRowOverride {
     fn is_empty(&self) -> bool {
         !self.hidden
+            && !self.keyword_collapsed
             && !self.hide_media
             && !self.media_removed
             && self.content.is_none()
@@ -111,11 +118,14 @@ const HYDRATE_TTL: Duration = Duration::from_secs(60);
 struct ClientState {
     me: Option<Box<str>>,
     me_id: Option<String>,
+    ready_accounts: Vec<u64>,
+    server_trace: Vec<String>,
     status: String,
     self_activities: Box<str>,
     users: HashMap<String, Box<str>>,
     user_order: VecDeque<String>,
     guilds: HashMap<String, Box<str>>,
+    guild_settings: HashMap<String, Box<str>>,
     guild_owners: HashMap<u64, u64>,
     channels: HashMap<String, (Option<String>, Box<str>)>,
     read_states: ReadStates,
@@ -175,11 +185,14 @@ impl Default for ClientState {
         Self {
             me: None,
             me_id: None,
+            ready_accounts: Vec::new(),
+            server_trace: Vec::new(),
             status: "online".to_owned(),
             self_activities: "[]".into(),
             users: HashMap::new(),
             user_order: VecDeque::new(),
             guilds: HashMap::new(),
+            guild_settings: HashMap::new(),
             guild_owners: HashMap::new(),
             channels: HashMap::new(),
             read_states: ReadStates::default(),
@@ -296,6 +309,7 @@ fn with_state<R>(f: impl FnOnce(&ClientState) -> R) -> Option<R> {
     guard.as_ref().map(f)
 }
 
+
 fn compact(value: &Value) -> Box<str> {
     serde_json::to_string(value)
         .unwrap_or_else(|_| "null".to_owned())
@@ -323,6 +337,7 @@ pub fn interested(event: &str) -> bool {
             | "READY_SUPPLEMENTAL"
             | "USER_UPDATE"
             | "USER_SETTINGS_UPDATE"
+            | "USER_GUILD_SETTINGS_UPDATE"
             | "USER_SETTINGS_PROTO_UPDATE"
             | "SESSIONS_REPLACE"
             | "GUILD_CREATE"
@@ -353,13 +368,14 @@ pub fn interested(event: &str) -> bool {
             | "PRESENCE_UPDATE"
             | "GUILD_MEMBER_LIST_UPDATE"
             | "MESSAGE_CREATE"
+            | "MESSAGE_REACTION_ADD"
+            | "MESSAGE_REACTION_REMOVE"
+            | "MESSAGE_REACTION_REMOVE_ALL"
+            | "MESSAGE_REACTION_REMOVE_EMOJI"
             | "MESSAGE_ACK"
             | "MESSAGE_UPDATE"
             | "MESSAGE_DELETE"
             | "MESSAGE_DELETE_BULK"
-            | "MESSAGE_REACTION_ADD"
-            | "MESSAGE_REACTION_REMOVE"
-            | "MESSAGE_REACTION_REMOVE_ALL"
     )
 }
 
@@ -375,16 +391,27 @@ pub fn reset() {
     PENDING_HYDRATE.store(0, Ordering::Relaxed);
     crate::plugin_api::user_settings::reset();
     crate::plugin_api::frecency::reset();
+    crate::plugin_api::composer::clear_account();
 }
 
 fn record_user(state: &mut ClientState, user: &Value) {
     let Some(id) = user.get("id").and_then(Value::as_str) else {
         return;
     };
-    if user.get("username").is_none() && state.users.contains_key(id) {
-        return;
-    }
-    let encoded = compact(user);
+    let encoded = match state
+        .users
+        .get(id)
+        .filter(|_| user.get("username").is_none())
+        .and_then(|stored| serde_json::from_str::<Value>(stored).ok())
+    {
+        Some(mut stored) => {
+            if let (Some(stored), Some(fields)) = (stored.as_object_mut(), user.as_object()) {
+                stored.extend(fields.iter().map(|(key, value)| (key.clone(), value.clone())));
+            }
+            compact(&stored)
+        }
+        None => compact(user),
+    };
     if !state.users.contains_key(id) {
         if state.users.len() >= MAX_USERS {
             while let Some(oldest) = state.user_order.pop_front() {
@@ -417,6 +444,7 @@ fn record_channel(state: &mut ClientState, ch: &Value, guild_id: Option<&str>) {
         "parent_id": ch.get("parent_id").cloned().unwrap_or(Value::Null),
         "user_limit": ch.get("user_limit").and_then(Value::as_u64).unwrap_or(0),
         "nsfw": ch.get("nsfw").and_then(Value::as_bool).unwrap_or(false),
+        "thread_metadata": ch.get("thread_metadata"),
         "permission_overwrites": ch.get("permission_overwrites").cloned().unwrap_or_else(|| json!([])),
     });
     if let Some(gid) = resolved_guild {
@@ -430,6 +458,11 @@ fn record_channel(state: &mut ClientState, ch: &Value, guild_id: Option<&str>) {
         && let Some(prev) = &existing_ch
     {
         entry["last_message_id"] = prev["last_message_id"].clone();
+    }
+    if let Some(icon) = ch.get("icon").or_else(|| existing_ch.as_ref()?.get("icon"))
+        && icon.is_string()
+    {
+        entry["icon"] = icon.clone();
     }
     if let Some(recipients) = ch.get("recipients").and_then(Value::as_array) {
         let mut ids = Vec::with_capacity(recipients.len());
@@ -571,8 +604,10 @@ fn record_guild(state: &mut ClientState, guild: &Value, self_member: Option<Valu
     let summary = json!({
         "id": gid,
         "name": field("name").and_then(Value::as_str).unwrap_or_default(),
+        "description": field("description"),
         "icon": field("icon").cloned().unwrap_or(Value::Null),
         "owner_id": field("owner_id").cloned().unwrap_or(Value::Null),
+        "rules_channel_id": field("rules_channel_id"),
         "features": field("features").cloned().unwrap_or_else(|| json!([])),
         "roles": array_field("roles"),
         "emojis": array_field("emojis"),
@@ -616,6 +651,23 @@ fn ready_self_member(ready: &Value, guild_index: usize, me_id: &str) -> Option<V
     Some(member)
 }
 
+fn record_guild_settings(state: &mut ClientState, settings: &Value) {
+    let id = match &settings["guild_id"] {
+        Value::String(id) => id.as_str(),
+        Value::Null if settings["channel_overrides"].is_array() => "@me",
+        _ => return,
+    };
+    if let Some(previous) = state.guild_settings.get_mut(id)
+        && let Ok(Value::Object(mut fields)) = serde_json::from_str(previous)
+        && let Some(update) = settings.as_object()
+    {
+        fields.extend(update.clone());
+        *previous = compact(&Value::Object(fields));
+        return;
+    }
+    state.guild_settings.insert(id.to_owned(), compact(settings));
+}
+
 fn record_voice_state(state: &mut ClientState, vs: &Value, guild_id: Option<&str>) {
     let Some(uid) = vs.get("user_id").and_then(Value::as_str) else {
         return;
@@ -625,7 +677,19 @@ fn record_voice_state(state: &mut ClientState, vs: &Value, guild_id: Option<&str
     }
     let channel_id = vs.get("channel_id").and_then(Value::as_str);
     if let Some(cid) = channel_id {
+        // A READY snapshot only establishes when we first observed the connection.
+        let observed = state.voice_states.get(uid)
+            .filter(|(channel, _)| channel == cid)
+            .and_then(|(_, raw)| serde_json::from_str::<Value>(raw).ok())
+            .and_then(|old| old["observed_since"].as_u64())
+            .unwrap_or_else(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64
+            });
         let mut entry = json!({
+            "observed_since": observed,
             "user_id": uid,
             "channel_id": cid,
             "self_mute": vs.get("self_mute").and_then(Value::as_bool).unwrap_or(false),
@@ -635,8 +699,28 @@ fn record_voice_state(state: &mut ClientState, vs: &Value, guild_id: Option<&str
             "self_video": vs.get("self_video").and_then(Value::as_bool).unwrap_or(false),
             "self_stream": vs.get("self_stream").and_then(Value::as_bool).unwrap_or(false),
         });
+        let previous = state
+            .voice_states
+            .get(uid)
+            .filter(|(channel, _)| channel == cid)
+            .and_then(|(_, raw)| serde_json::from_str::<Value>(raw).ok());
+        if let Some(time) = vs["connected_at"]
+            .as_u64()
+            .or_else(|| previous.as_ref()?["connected_at"].as_u64())
+        {
+            entry["connected_at"] = time.into();
+        }
         if let Some(gid) = guild_id.or_else(|| vs.get("guild_id").and_then(Value::as_str)) {
             entry["guild_id"] = Value::String(gid.to_owned());
+            if let Some(nick) = vs["member"]["nick"].as_str() {
+                entry["member"] = json!({ "nick": nick });
+            }
+            if let Some(roles) = vs["member"]["roles"]
+                .as_array()
+                .or_else(|| previous.as_ref()?["member"]["roles"].as_array())
+            {
+                entry["member"]["roles"] = Value::Array(roles.clone());
+            }
         }
         state
             .voice_states
@@ -658,55 +742,6 @@ fn advance_last_message(state: &mut ClientState, channel: &Value, message: &Valu
         entry["last_message_id"] = json!(message);
         *stored = compact(&entry);
     }
-}
-
-fn record_reaction(state: &mut ClientState, event: &str, data: &Value) {
-    let (Some(channel), Some(message)) = (data["channel_id"].as_str(), data["message_id"].as_str()) else {
-        return;
-    };
-    let own = state.me_id.is_some() && state.me_id.as_deref() == data["user_id"].as_str();
-    let Some(cached) = state.message_mut(channel, message) else {
-        return;
-    };
-    let Ok(mut parsed) = serde_json::from_str::<Value>(&cached.json) else {
-        return;
-    };
-    if !parsed["reactions"].is_array() {
-        parsed["reactions"] = json!([]);
-    }
-    let Some(reactions) = parsed["reactions"].as_array_mut() else {
-        return;
-    };
-    let emoji = &data["emoji"];
-    let found = reactions.iter().position(|reaction| {
-        reaction["emoji"]["id"] == emoji["id"] && (!emoji["id"].is_null() || reaction["emoji"]["name"] == emoji["name"])
-    });
-    match (event, found) {
-        ("MESSAGE_REACTION_REMOVE_ALL", _) => reactions.clear(),
-        ("MESSAGE_REACTION_ADD", Some(at)) => {
-            if own && reactions[at]["me"] == true {
-                return;
-            }
-            reactions[at]["count"] = json!(reactions[at]["count"].as_u64().unwrap_or(0) + 1);
-            if own {
-                reactions[at]["me"] = json!(true);
-            }
-        }
-        ("MESSAGE_REACTION_ADD", None) => reactions.push(json!({ "emoji": emoji, "count": 1, "me": own })),
-        (_, Some(at)) => {
-            let count = reactions[at]["count"].as_u64().unwrap_or(0).saturating_sub(1);
-            if count == 0 {
-                reactions.remove(at);
-            } else {
-                reactions[at]["count"] = json!(count);
-                if own {
-                    reactions[at]["me"] = json!(false);
-                }
-            }
-        }
-        _ => return,
-    }
-    cached.set(&parsed);
 }
 
 fn record_presence(state: &mut ClientState, p: &Value) {
@@ -792,6 +827,70 @@ fn record_message(state: &mut ClientState, msg: &Value) {
     }
 }
 
+fn apply_reaction(event: &str, data: &Value, message: &mut Value, own: bool) -> bool {
+    if data["optimistic"] == true {
+        return false;
+    }
+    if event == "MESSAGE_REACTION_REMOVE_ALL" {
+        if !message["reactions"].as_array().is_some_and(|rows| !rows.is_empty()) {
+            return false;
+        }
+        message["reactions"] = json!([]);
+        return true;
+    }
+    let emoji = &data["emoji"];
+    if !emoji["id"].is_string() && !emoji["name"].is_string() {
+        return false;
+    }
+    let add = event == "MESSAGE_REACTION_ADD";
+    if add && message["reactions"].is_null() {
+        message["reactions"] = json!([]);
+    }
+    let Some(rows) = message["reactions"].as_array_mut() else { return false };
+    let index = rows.iter().position(|row| {
+        let other = &row["emoji"];
+        other["id"] == emoji["id"] && (!emoji["id"].is_null() || other["name"] == emoji["name"])
+    });
+    if event == "MESSAGE_REACTION_REMOVE_EMOJI" {
+        let Some(index) = index else { return false };
+        rows.remove(index);
+        return true;
+    }
+    let index = if let Some(index) = index {
+        index
+    } else if add {
+        rows.push(json!({ "emoji": emoji, "count": 0 }));
+        rows.len() - 1
+    } else {
+        return false;
+    };
+    let row = &mut rows[index];
+    let burst = data["burst"] == true || data["type"] == 1;
+    let flag = if burst { "me_burst" } else { "me" };
+    if own && row[flag].as_bool() == Some(add) {
+        return false;
+    }
+    let count = row["count"].as_u64().unwrap_or_default();
+    let mut special = row["count_details"]["burst"].as_u64().unwrap_or_default();
+    let mut normal = row["count_details"]["normal"].as_u64().unwrap_or_else(|| count.saturating_sub(special));
+    let selected = if burst { &mut special } else { &mut normal };
+    if !add && *selected == 0 {
+        return false;
+    }
+    *selected = if add { selected.saturating_add(1) } else { *selected - 1 };
+    let total = normal.saturating_add(special);
+    if total == 0 {
+        rows.remove(index);
+        return true;
+    }
+    row["count"] = json!(total);
+    row["count_details"] = json!({ "normal": normal, "burst": special });
+    if own {
+        row[flag] = json!(add);
+    }
+    true
+}
+
 /// Applies an inbound post-hook Gateway event payload to the shared Rust client state.
 pub fn ingest(event: &str, data_json: &str) {
     if !interested(event) {
@@ -809,10 +908,28 @@ pub fn ingest(event: &str, data_json: &str) {
     }
     with_state_mut(|state| match event {
         "READY" => {
+            let trace = &data["_trace"];
+            let entries = trace.as_array().map_or(std::slice::from_ref(trace), Vec::as_slice);
+            state.server_trace = entries
+                .iter()
+                .take(128)
+                .filter_map(Value::as_str)
+                .flat_map(str::lines)
+                .filter(|line| !line.trim().is_empty())
+                .take(128)
+                .map(|line| line.chars().take(512).collect())
+                .collect();
             state.read_states.ready(&data);
             state.users.clear();
             state.user_order.clear();
             state.guilds.clear();
+            state.guild_settings.clear();
+            let settings = &data["user_guild_settings"];
+            if let Some(entries) = settings.as_array().or_else(|| settings["entries"].as_array()) {
+                for entry in entries {
+                    record_guild_settings(state, entry);
+                }
+            }
             state.guild_owners.clear();
             state.channels.clear();
             state.relationships.clear();
@@ -822,7 +939,15 @@ pub fn ingest(event: &str, data_json: &str) {
             state.messages.clear();
             state.message_channel_order.clear();
             if let Some(user) = data.get("user") {
+                if state.me_id.as_deref() != user.get("id").and_then(Value::as_str) {
+                    crate::plugin_api::composer::clear_account();
+                }
                 state.me_id = user.get("id").and_then(Value::as_str).map(str::to_owned);
+                if let Some(id) = state.me_id.as_deref().and_then(|id| id.parse().ok())
+                    && !state.ready_accounts.contains(&id)
+                {
+                    state.ready_accounts.push(id);
+                }
                 state.me = Some(compact(user));
                 record_user(state, user);
             }
@@ -982,6 +1107,9 @@ pub fn ingest(event: &str, data_json: &str) {
         }
         "USER_UPDATE" => {
             if let Some(id) = data.get("id").and_then(Value::as_str) {
+                if state.me_id.as_deref() != Some(id) {
+                    crate::plugin_api::composer::clear_account();
+                }
                 state.me_id = Some(id.to_owned());
             }
             state.me = Some(compact(&data));
@@ -997,11 +1125,15 @@ pub fn ingest(event: &str, data_json: &str) {
                 }
             }
         }
+        "USER_GUILD_SETTINGS_UPDATE" => record_guild_settings(state, &data),
         "GUILD_CREATE" | "GUILD_UPDATE" => record_guild(state, &data, None),
         "GUILD_DELETE" => {
             if let Some(id) = data.get("id").and_then(Value::as_str) {
                 state.read_states.remove_guild(id);
                 state.guilds.remove(id);
+                if data["unavailable"] != true {
+                    state.guild_settings.remove(id);
+                }
                 if let Ok(id) = id.parse() {
                     state.guild_owners.remove(&id);
                 }
@@ -1099,9 +1231,7 @@ pub fn ingest(event: &str, data_json: &str) {
             for thread in data["threads"].as_array().into_iter().flatten() {
                 record_channel(state, thread, guild);
             }
-            for member in data["members"].as_array().into_iter().flatten() {
-                state.read_states.joined_thread(&member["id"], true);
-            }
+            state.read_states.sync_threads(&data);
         }
         "THREAD_MEMBER_UPDATE" => state.read_states.joined_thread(&data["id"], true),
         "CHANNEL_UNREAD_UPDATE" | "PASSIVE_UPDATE_V1" | "PASSIVE_UPDATE_V2" => {
@@ -1143,8 +1273,20 @@ pub fn ingest(event: &str, data_json: &str) {
                 advance_last_message(state, &data["channel_id"], &data["id"]);
             }
         }
-        "MESSAGE_REACTION_ADD" | "MESSAGE_REACTION_REMOVE" | "MESSAGE_REACTION_REMOVE_ALL" => {
-            record_reaction(state, event, &data);
+        "MESSAGE_REACTION_ADD" | "MESSAGE_REACTION_REMOVE" | "MESSAGE_REACTION_REMOVE_ALL" | "MESSAGE_REACTION_REMOVE_EMOJI" => {
+            let (Some(ch), Some(id)) = (data["channel_id"].as_str(), data["message_id"].as_str()) else {
+                return;
+            };
+            let own = state.me_id.as_deref().is_some_and(|me| data["user_id"] == me);
+            if let Some(cached) = state.message_mut(ch, id)
+                && let Ok(mut message) = serde_json::from_str::<Value>(&cached.json)
+                && apply_reaction(event, &data, &mut message, own)
+            {
+                cached.set(&message);
+                if crate::plugin_api::message_accessories::invalidate(ch, id) {
+                    crate::plugin_api::message_decorations::request_redraw();
+                }
+            }
         }
         "MESSAGE_ACK" => state.read_states.ack(&data),
         "MESSAGE_UPDATE" => {
@@ -1232,6 +1374,8 @@ pub fn query_json(op: &str, arg1: &str, arg2: &str) -> String {
         }
         "guild" => with_state(|s| s.guilds.get(arg1).map_or("null", |v| v.as_ref()).to_owned())
             .unwrap_or_else(|| "null".to_owned()),
+        "guildSettings" => with_state(|s| join_json_array(s.guild_settings.values().map(|v| v.as_ref())))
+            .unwrap_or_else(|| "[]".to_owned()),
         "guilds" => {
             with_state(|s| join_json_array(s.guilds.values().map(|v| v.as_ref()))).unwrap_or_else(|| "[]".to_owned())
         }
@@ -1306,6 +1450,8 @@ pub fn query_json(op: &str, arg1: &str, arg2: &str) -> String {
         .unwrap_or_else(|| "[]".to_owned()),
         "voiceState" => with_state(|s| s.voice_states.get(arg1).map_or("null", |(_, v)| v.as_ref()).to_owned())
             .unwrap_or_else(|| "null".to_owned()),
+        "voiceStates" => with_state(|s| join_json_array(s.voice_states.values().map(|(_, v)| v.as_ref())))
+            .unwrap_or_else(|| "[]".to_owned()),
         "voiceChannelUsers" => with_state(|s| {
             join_json_array(
                 s.voice_states
@@ -1317,6 +1463,21 @@ pub fn query_json(op: &str, arg1: &str, arg2: &str) -> String {
         .unwrap_or_else(|| "[]".to_owned()),
         "presence" => with_state(|s| s.presences.get(arg1).map_or("null", |v| v.as_ref()).to_owned())
             .unwrap_or_else(|| "null".to_owned()),
+        "presenceByActivity" if !arg1.is_empty() => with_state(|s| {
+            let needle = format!("\"id\":{}", json!(arg1));
+            let mut matches = s.presences.values().filter(|raw| {
+                raw.contains(&needle)
+                    && serde_json::from_str::<Value>(raw).is_ok_and(|presence| {
+                        presence["activities"]
+                            .as_array()
+                            .is_some_and(|activities| activities.iter().any(|activity| activity["id"] == arg1))
+                    })
+            });
+            let first = matches.next()?;
+            matches.next().is_none().then(|| first.to_string())
+        })
+        .flatten()
+        .unwrap_or_else(|| "null".to_owned()),
         "messages" => {
             let limit: usize = arg2.parse().ok().unwrap_or(MAX_MESSAGES_PER_CHANNEL);
             let live: Vec<(String, Box<str>)> = with_state(|s| {
@@ -1368,38 +1529,99 @@ pub fn query_json(op: &str, arg1: &str, arg2: &str) -> String {
         // Phoenix keeps the profiles it fetched as their REST responses, keyed by user and guild.
         "profile" => {
             let guild = (!arg2.is_empty()).then_some(arg2);
-            phoenix_profiles()
+            phoenix_cache(phoenix_profiles)
+                .unwrap_or_default()
                 .into_iter()
                 .filter(|entry| entry["key"][0] == arg1 && guild.is_none_or(|guild| entry["key"][1] == guild))
                 .max_by_key(|entry| entry["fetched_at_ms"].as_u64())
-                .map_or_else(|| "null".to_owned(), |mut entry| entry["value"].take().to_string())
+                .map_or_else(
+                    || "null".to_owned(),
+                    |mut entry| {
+                        let mut profile = entry["value"].take();
+                        if crate::api::settings_model::get_or("plugins.NoProfileThemes.enabled", false) {
+                            let me = with_state(|s| s.me_id.clone()).flatten();
+                            strip_profile_theme(&mut profile, arg1, me.as_deref());
+                        }
+                        profile.to_string()
+                    },
+                )
         }
-        "profileBanners" => {
-            let mut profiles = phoenix_profiles();
-            profiles.sort_by_key(|entry| entry["fetched_at_ms"].as_u64());
-            let banners: Map<String, Value> = profiles
-                .iter()
-                .filter_map(|entry| {
-                    let banner = entry["value"]["user_profile"]["banner"].as_str()?;
-                    let banner = json!({ "banner": banner, "fetchedAt": entry["fetched_at_ms"] });
-                    Some((entry["key"][0].as_str()?.to_owned(), banner))
-                })
-                .collect();
-            Value::Object(banners).to_string()
-        }
+        "profilePronouns" => profile_pronouns(phoenix_cache(phoenix_profiles).unwrap_or_default()).to_string(),
+        "profileBanners" => profile_banners(|id| phoenix_profiles(&crate::sqlite::Db::cache(id)?)).to_string(),
         _ => "null".to_owned(),
     }
 }
 
-fn phoenix_profiles() -> Vec<Value> {
-    let row = phoenix_cache(|cache| cache.texts(c"SELECT v FROM meta WHERE k='domain.profiles'", &[])?.pop());
-    let Some(Value::Object(mut domain)) = row.and_then(|row| serde_json::from_str(&row).ok()) else {
-        return Vec::new();
-    };
-    match domain.remove("profiles") {
-        Some(Value::Array(profiles)) => profiles,
-        _ => Vec::new(),
+fn strip_profile_theme(profile: &mut Value, user: &str, me: Option<&str>) {
+    if me.is_none_or(|id| id == user) {
+        return;
     }
+    for key in ["user_profile", "guild_member_profile", "user"] {
+        if let Some(fields) = profile.get_mut(key).and_then(Value::as_object_mut) {
+            fields.remove("theme_colors");
+        }
+    }
+}
+
+fn profile_pronouns(mut profiles: Vec<Value>) -> Value {
+    profiles.sort_by_key(|entry| entry["fetched_at_ms"].as_u64());
+    let mut names = Map::new();
+    for entry in profiles {
+        let Some(user) = entry["key"][0].as_str() else { continue };
+        for (key, field) in [
+            (Some(user.to_owned()), "user_profile"),
+            (
+                entry["key"][1].as_str().map(|guild| format!("{guild}:{user}")),
+                "guild_member_profile",
+            ),
+        ] {
+            let Some(key) = key else { continue };
+            let profile = &entry["value"][field];
+            if !profile.is_object() {
+                continue;
+            }
+            if let Some(value) = profile["pronouns"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                names.insert(key, Value::from(value));
+            } else {
+                names.remove(&key);
+            }
+        }
+    }
+    Value::Object(names)
+}
+
+fn profile_banners(read: impl Fn(u64) -> Option<Vec<Value>>) -> Value {
+    let accounts = with_state(|s| s.ready_accounts.clone()).unwrap_or_default();
+    let mut banners = Map::new();
+    for entry in accounts.into_iter().filter_map(read).flatten() {
+        let (Some(user), Some(banner), Some(time)) = (
+            entry["key"][0].as_str(),
+            entry["value"]["user_profile"]["banner"].as_str(),
+            entry["fetched_at_ms"].as_u64(),
+        ) else {
+            continue;
+        };
+        if banners
+            .get(user)
+            .and_then(|b: &Value| b["fetchedAt"].as_u64())
+            .is_some_and(|old| old >= time)
+        {
+            continue;
+        }
+        banners.insert(user.to_owned(), json!({ "banner": banner, "fetchedAt": time }));
+    }
+    Value::Object(banners)
+}
+
+fn phoenix_profiles(cache: &crate::sqlite::Db) -> Option<Vec<Value>> {
+    let row = cache
+        .texts(c"SELECT v FROM meta WHERE k='domain.profiles'", &[])?
+        .pop()?;
+    let mut domain = serde_json::from_str::<Value>(&row).ok()?;
+    let Value::Array(profiles) = domain.get_mut("profiles")?.take() else {
+        return None;
+    };
+    Some(profiles)
 }
 
 fn phoenix_cache<R>(read: impl FnOnce(&crate::sqlite::Db) -> Option<R>) -> Option<R> {
@@ -1482,6 +1704,10 @@ pub fn message_author(channel_id: &str, message_id: &str) -> Option<String> {
             .map(str::to_owned)
     })
     .flatten()
+}
+
+pub fn channel_message_bounds(channel: u64) -> Option<(u64, u64)> {
+    with_state(|s| s.read_states.message_bounds(channel)).flatten()
 }
 
 /// Fast guild-id lookup for a cached channel snowflake.
@@ -2011,6 +2237,15 @@ pub fn toggle_deleted_collapsed(message_id: u64) {
     }
 }
 
+pub fn reveal_keyword_message(message_id: u64) {
+    if let Ok(mut guard) = MESSAGE_OVERRIDES.write()
+        && let Some(entry) = guard.as_mut().and_then(|cache| cache.map.get_mut(&message_id))
+        && entry.keyword_collapsed
+    {
+        entry.keyword_expanded = true;
+    }
+}
+
 fn parse_edit_lines(val: &Value) -> Vec<EditHistoryLine> {
     let Some(arr) = val.as_array() else {
         return Vec::new();
@@ -2042,7 +2277,7 @@ fn parse_edit_lines(val: &Value) -> Vec<EditHistoryLine> {
                 });
             }
         }
-        if !segments.is_empty() {
+        if !segments.is_empty() || (item.get("suffix").is_some_and(Value::is_string) && !suffix.is_empty()) {
             lines.push(EditHistoryLine { segments, suffix });
         }
     }
@@ -2057,6 +2292,27 @@ pub fn patch_message(channel_id: &str, message_id: &str, patch: &Value) -> bool 
     let Some(fields) = patch.as_object() else {
         return false;
     };
+    if let Some(display) = fields.get("__equicordDisplayContent") {
+        let (Some(original), Some(text)) = (display["original"].as_str(), display["text"].as_str()) else {
+            return false;
+        };
+        return with_state(|state| {
+            let message = state.message(channel_id, message_id)?;
+            let source: Value = serde_json::from_str(&message.json).ok()?;
+            if source["content"].as_str() != Some(original) {
+                return None;
+            }
+            let guild = source["guild_id"]
+                .as_str()
+                .or_else(|| state.channels.get(channel_id)?.0.as_deref());
+            let fields = Map::from_iter([("content".to_owned(), Value::String(text.to_owned()))]);
+            Some(crate::api::gateway::queue_message_patch(
+                channel_id, message_id, guild, &fields, false,
+            ))
+        })
+        .flatten()
+        .unwrap_or(false);
+    }
     let mut updated = false;
     let mut refresh_after_delivery = false;
     let message_number = message_id.parse::<u64>().ok();
@@ -2152,8 +2408,23 @@ fn apply_rendered_message_patch(mid: u64, patch: &Value, native: bool, historica
             touched = true;
         }
     }
-    if let Some(hidden) = patch.get("__equicordHidden").and_then(Value::as_bool) {
-        entry.hidden = hidden;
+    for (key, flag) in [
+        ("__equicordHidden", &mut entry.manually_hidden),
+        ("__equicordKeywordHidden", &mut entry.keyword_hidden),
+        ("__equicordBlockedHidden", &mut entry.blocked_hidden),
+        ("__equicordLocalHidden", &mut entry.local_hidden),
+    ] {
+        if let Some(hidden) = patch.get(key).and_then(Value::as_bool) {
+            *flag = hidden;
+            touched = true;
+        }
+    }
+    entry.hidden = entry.manually_hidden || entry.keyword_hidden || entry.blocked_hidden || entry.local_hidden;
+    if let Some(collapsed) = patch.get("__equicordKeywordCollapsed").and_then(Value::as_bool) {
+        if !collapsed || !entry.keyword_collapsed {
+            entry.keyword_expanded = false;
+        }
+        entry.keyword_collapsed = collapsed;
         touched = true;
     }
     if patch.get("__equicordClearMessageLogger").and_then(Value::as_bool) == Some(true) {
@@ -2250,6 +2521,10 @@ fn apply_rendered_message_patch(mid: u64, patch: &Value, native: bool, historica
         cache.remove(mid);
     }
     touched
+}
+
+pub fn server_trace() -> Vec<String> {
+    with_state(|state| state.server_trace.clone()).unwrap_or_default()
 }
 
 pub fn activities(user_id: u64) -> Vec<Value> {
@@ -2585,6 +2860,69 @@ mod tests {
         assert_eq!(message_author("200", "500"), None);
         assert_eq!(message_author("200", "501").as_deref(), Some("390884143749136386"));
         assert_eq!(message_author("200", "600").as_deref(), Some("390884143749136386"));
+    }
+
+    #[test]
+    fn cached_profile_themes_are_hidden_only_for_other_users() {
+        let original = json!({
+            "user": { "id": "123", "theme_colors": [1, 2] },
+            "user_profile": { "theme_colors": [3, 4], "banner": "image" },
+            "guild_member_profile": { "theme_colors": [5, 6], "bio": "about" }
+        });
+        let mut profile = original.clone();
+        for me in [None, Some("123")] {
+            strip_profile_theme(&mut profile, "123", me);
+            assert_eq!(profile, original);
+        }
+        strip_profile_theme(&mut profile, "123", Some("456"));
+        assert_eq!(
+            profile,
+            json!({
+                "user": { "id": "123" },
+                "user_profile": { "banner": "image" },
+                "guild_member_profile": { "bio": "about" }
+            })
+        );
+    }
+
+    #[test]
+    fn cached_pronouns_keep_guild_overrides_and_respect_cleared_profiles() {
+        let profiles = vec![
+            json!({"key":["1","10"],"fetched_at_ms":30,"value":{"user_profile":{"pronouns":" they "},"guild_member_profile":{"pronouns":null}}}),
+            json!({"key":["1","10"],"fetched_at_ms":10,"value":{"user_profile":{"pronouns":"old"},"guild_member_profile":{"pronouns":"old"}}}),
+            json!({"key":["1","11"],"fetched_at_ms":20,"value":{"guild_member_profile":{"pronouns":"she"}}}),
+        ];
+        assert_eq!(profile_pronouns(profiles), json!({"1":"they", "11:1":"she"}));
+    }
+
+    #[test]
+    fn banner_refresh_uses_the_newest_profile_across_ready_accounts() {
+        let _lock = LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        for accounts in [["848339671629299742", "1"], ["1", "848339671629299742"]] {
+            reset();
+            for id in accounts {
+                ingest("READY", &json!({ "user": { "id": id } }).to_string());
+            }
+            let banners = profile_banners(|id| {
+                let (banner, time) = if id == 1 { ("old", 10) } else { ("new", 20) };
+                Some(vec![json!({
+                    "key": ["1", null],
+                    "value": { "user_profile": { "banner": banner } },
+                    "fetched_at_ms": time
+                })])
+            });
+            assert_eq!(banners, json!({ "1": { "banner": "new", "fetchedAt": 20 } }));
+        }
+    }
+
+    #[test]
+    fn server_trace_only_contains_strings_from_the_latest_ready() {
+        let _lock = LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        reset();
+        ingest("READY", r#"{"_trace":["first",null,42," ","second"]}"#);
+        assert_eq!(server_trace(), ["first", "second"]);
+        ingest("READY", "{}");
+        assert!(server_trace().is_empty());
     }
 
     #[test]

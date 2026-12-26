@@ -1,10 +1,9 @@
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import { UserStore } from "@api/Stores";
-import { readClipboard } from "@utils/clipboard";
 import { Devs, EquicordDevs } from "@utils/constants";
-import { confirmAction } from "@utils/modal";
-import { showToast } from "@utils/native";
+import { openModal } from "@utils/modal";
+import { setUserAvatars, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const DEFAULT_DB_URL = "https://userpfp.github.io/UserPFP/source/data.json";
@@ -32,74 +31,126 @@ const settings = definePluginSettings({
     },
 });
 
-let customAvatars: Record<string, string> = {};
-let running = false;
+let custom: Record<string, string> = {};
+let remote: Record<string, string> = {};
+let panel: Equicord.CustomModalHandle | undefined;
+let generation = 0;
+let ready: Promise<void> | undefined;
 
-function openSetAvatarFlow(targetId: string): void {
-    const user = UserStore.getUser(targetId);
-    const displayName = user?.global_name || user?.username || targetId;
-    const clip = (readClipboard?.() || "").trim();
-    const hasClipUrl = /^(https?:\/\/\S+|data:image\/\S+)$/i.test(clip);
-
-    if (hasClipUrl) {
-        confirmAction({
-            title: `Set Avatar - ${displayName}`,
-            body: `Set clipboard image as local custom avatar for ${displayName}?\n${clip}\n\nNote: local avatars are only visible to you.`,
-            confirmText: "Save Avatar",
-            onConfirm() {
-                customAvatars[targetId] = clip;
-                void DataStore.set(CUSTOM_KEY, customAvatars);
-                showToast?.(`UserPFP: set custom avatar for ${displayName}.`, "success");
-            },
-        });
-        return;
-    }
-
-    if (customAvatars[targetId]) {
-        confirmAction({
-            title: `Custom Avatar - ${displayName}`,
-            body: `Current custom avatar:\n${customAvatars[targetId]}\n\nCopy a new image URL to your clipboard to replace it, or click Delete to remove.`,
-            confirmText: "Delete Custom Avatar",
-            onConfirm() {
-                delete customAvatars[targetId];
-                void DataStore.set(CUSTOM_KEY, customAvatars);
-                showToast?.(`UserPFP: removed custom avatar for ${displayName}.`, "info");
-            },
-        });
-        return;
-    }
-
-    showToast?.("Copy an image URL first.", "info");
+function publish() {
+    setUserAvatars?.({ ...remote, ...custom });
 }
 
-async function initData(): Promise<void> {
-    const savedCustom = await DataStore.get<Record<string, string>>(CUSTOM_KEY);
-    if (!running) return;
-    if (savedCustom && typeof savedCustom === "object") {
-        customAvatars = { ...savedCustom, ...customAvatars };
+async function load(token: number) {
+    try {
+        const saved = await DataStore.get<Record<string, string>>(CUSTOM_KEY);
+        if (generation !== token) return;
+        if (saved) custom = { ...saved };
+        publish();
+    } catch (error) {
+        console.error("Could not load local avatars", error);
     }
+    if (generation !== token) return;
+    try {
+        const response = await fetch(settings.store.databaseSource);
+        if (!response.ok) return;
+        const data = await response.json() as { avatars?: Record<string, unknown> };
+        if (generation !== token || !data?.avatars) return;
+        for (const [id, url] of Object.entries(data.avatars)) {
+            if (typeof url !== "string" || !/^\d+$/.test(id)) continue;
+            if (url.startsWith("https://raw.githubusercontent.com/UserPFP/img/") || url.startsWith("https://shiggy.thororen.com/")) {
+                remote[id] = url;
+            }
+        }
+        publish();
+    } catch (error) {
+        console.error("Could not load the UserPFP database", error);
+    }
+}
+
+function edit(userId: string) {
+    panel?.close();
+    const user = UserStore.getUser(userId);
+    let url = custom[userId] ?? "";
+    let saving = false;
+    const modal = openModal({
+        title: "Set Avatar · " + (user?.global_name || user?.username || userId),
+        body: { type: "stack", gap: 10, children: [
+            { type: "text", text: "Only you see this avatar. Use an HTTPS image URL from a host you trust." },
+            { type: "input", id: "url", action: "url", value: url, placeholder: "https://…" },
+            { type: "row", gap: 8, children: [
+                { type: "button", id: "save", action: "save", label: "Save Avatar" },
+                { type: "button", id: "remove", action: "remove", label: "Remove Override", variant: "danger", disabled: !custom[userId] },
+            ] },
+        ] },
+        async onAction(action, value) {
+            if (panel !== modal || saving) return;
+            if (action === "url") {
+                url = value?.trim() ?? "";
+                return;
+            }
+            if (action !== "save" && action !== "remove") return;
+            const next = { ...custom };
+            if (action === "remove") delete next[userId];
+            else {
+                if (!/^https:\/\/[^\s/@]+\/\S+$/.test(url)) return showToast?.("Enter an HTTPS image URL.", "warning");
+                next[userId] = url;
+            }
+            saving = true;
+            const token = generation;
+            try {
+                await DataStore.set(CUSTOM_KEY, next);
+                if (generation !== token) return;
+                custom = next;
+                publish();
+                if (panel === modal) modal.close();
+            } catch {
+                if (panel === modal) showToast?.("Could not save the avatar.", "critical");
+            } finally {
+                saving = false;
+            }
+        },
+        onClose() {
+            if (panel === modal) panel = undefined;
+        },
+    });
+    if (modal.native) panel = modal;
 }
 
 definePlugin({
     name: "UserPFP",
-    description: "Allows you to set local static or animated avatars for yourself and other users",
+    description: "Show local and UserPFP avatars on profiles and in plugin views.",
     tags: ["Appearance", "Customisation", "Servers"],
     authors: [EquicordDevs.nexpid, Devs.thororen, EquicordDevs.soapphia, EquicordDevs.sketchmyname],
     settings,
-
     contextMenus: {
         "user-context"(children, { userId }) {
             if (!userId) return;
-            children.push([{ id: "set-avatar", label: "Set Avatar", onClick: () => openSetAvatarFlow(userId) }]);
+            children.push([{ id: "set-avatar", label: "Set Avatar", onClick: () => edit(userId) }]);
         },
     },
-
-    start() {
-        running = true;
-        void initData();
+    renderProfileSection: {
+        async render({ userId }) {
+            const token = generation;
+            await ready;
+            if (!ready || token !== generation) return null;
+            const src = custom[userId] || remote[userId];
+            if (!src?.startsWith("https://")) return null;
+            const user = UserStore.getUser(userId);
+            if (settings.store.preferNitro && user?.avatar?.startsWith("a_")) return null;
+            return { type: "avatar", userId, name: user?.username, src, size: 72 };
+        },
     },
-
+    start() {
+        ready = load(++generation);
+    },
     stop() {
-        running = false;
+        generation++;
+        ready = undefined;
+        panel?.close();
+        panel = undefined;
+        custom = {};
+        remote = {};
+        setUserAvatars?.(null);
     },
 });

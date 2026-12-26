@@ -39,6 +39,21 @@ Build Deadbolt:
 just build
 ```
 
+### Optional Rushc build
+
+Run `just build-native` for a debug build or `just build-native-release` for an optimized build. Windows also needs `clang`, `lld-link` and `llvm-dlltool`.
+
+When the repository includes `rushc.json`, the first build downloads the matching release archive, checks its SHA-256 hash and extracts it under `target/rushc-tools`. To pin a version, review the release's `rushc.json` and commit it at the repository root. Without a pin the recipes use `rushc` from PATH. Set `RUSHC` to a local compiler path to override either choice.
+
+For a local build, run `cargo build --release --locked` in the Rushc checkout and add its `target/release` directory to the front of your PATH. Then run these commands from the Equicord checkout.
+
+```shell
+rustup component add rust-src
+just build-native
+```
+
+These experimental builds bundle the plugins and write the loader and injector to `target/rushc-native` or its `release` subdirectory. Rushc archives include Cargo and the Rust standard library sources. The launch and install recipes still use the release build from `just build`.
+
 ### Running
 
 Windows

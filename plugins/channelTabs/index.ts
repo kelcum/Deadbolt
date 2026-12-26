@@ -1,14 +1,17 @@
 import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
+import { addChannelToolbarButton, addHeaderBarButton } from "@api/HeaderBar";
 import { addKeyListener, KeyboardEvent, removeKeyListener } from "@api/Keyboard";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, SelectedChannelStore, UserStore } from "@api/Stores";
+import { ChannelStore, PresenceStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
-import { openExternal, showToast } from "@utils/native";
+import { openModal } from "@utils/modal";
+import { openChannel, openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const PERSISTED_TABS_KEY = "ChannelTabs_openChannels_v2";
+const nativeTabs = equicord.native.hasNativeChannelTabs?.() === true;
 const LEGACY_TABS_KEY = "ChannelTabs_openTabs";
 const PRESET_TABS_KEY = "ChannelTabs_presetTabs_v1";
 const LEGACY_BOOKMARKS_KEY = "ChannelTabs_bookmarks";
@@ -93,11 +96,18 @@ let openTabHistory: number[] = [];
 let selectedTabId: number | undefined;
 let presetTabsByAccount: Record<string, TabEntry[]> = {};
 let unreadStates = new Map<string, ChannelUnreadState>();
+const typing = new Map<string, Map<string, number>>();
 let unreadFallbacks: Record<string, Record<string, number>> = {};
 let expandedFolders = new Set<number>();
 let keybindError: string | null = null;
 let isViewingViaBookmark = false;
 let runId = 0;
+let lastNavigation = 0;
+let bookmarkChannel: string | undefined;
+let loadedAccount: string | undefined;
+let removeTabs: (() => void) | undefined;
+let removeBookmarks: (() => void) | undefined;
+let manager: Equicord.CustomModalHandle | undefined;
 
 
 function isBookmarkFolder(item: BookmarkItem): item is BookmarkFolderEntry {
@@ -112,8 +122,8 @@ function resolveChannelName(channelId: string): string {
     if (SPECIAL_PAGES[channelId]) return SPECIAL_PAGES[channelId].name;
     const ch = ChannelStore.getChannel(channelId);
     if (ch?.name) return String(ch.name);
-    if (Array.isArray(ch?.recipients) && ch.recipients.length > 0) {
-        const first = ch.recipients[0];
+    const first = ch?.recipients?.[0] ?? ch?.recipient_ids?.[0];
+    if (first) {
         const uid = typeof first === "string" ? first : first?.id;
         const user = uid ? UserStore.getUser(uid) : undefined;
         return user?.global_name || user?.username || first?.global_name || first?.username || channelId;
@@ -123,8 +133,8 @@ function resolveChannelName(channelId: string): string {
 
 function resolveDmChannelForUser(userId: string): string | undefined {
     for (const ch of ChannelStore.getChannels()) {
-        if (ch?.type === 1 && Array.isArray(ch.recipients)) {
-            const matches = ch.recipients.some((r: any) => String(typeof r === "string" ? r : r?.id ?? "") === userId);
+        if (ch?.type === 1) {
+            const matches = ch.recipient_ids?.includes(userId) || ch.recipients?.some((r: any) => (typeof r === "string" ? r : r?.id) === userId);
             if (matches && typeof ch.id === "string") return ch.id;
         }
     }
@@ -282,24 +292,25 @@ function openChannelTab(
 }
 
 function visitTab(tab: TabEntry | BookmarkEntry, updateSelection = true, isBookmark = false): void {
-    if (!openExternal) {
-        showToast?.("Opening a Discord link is unavailable on this build.", "warning");
-        return;
-    }
-
     const special = SPECIAL_PAGES[tab.channelId];
-    if (special) {
-        openExternal(`discord://-${special.route}`);
-    } else {
-        const msgSuffix = "messageId" in tab && tab.messageId ? `/${tab.messageId}` : "";
-        openExternal(`discord://-/channels/${tab.guildId ?? "@me"}/${tab.channelId}${msgSuffix}`);
-        if ("messageId" in tab && tab.messageId) delete tab.messageId;
+    const messageId = "messageId" in tab ? tab.messageId : undefined;
+    if (special || !openChannel?.(tab.channelId, tab.guildId, messageId)) {
+        if (!openExternal) {
+            showToast?.("Opening a Discord link is unavailable on this build.", "warning");
+            return;
+        }
+        const suffix = messageId ? `/${messageId}` : "";
+        const route = special?.route ?? `/channels/${tab.guildId ?? "@me"}/${tab.channelId}${suffix}`;
+        openExternal(`discord://-${route}`);
     }
+    if ("messageId" in tab) delete tab.messageId;
 
     if (isBookmark && settings.store.bookmarksIndependentFromTabs) {
         isViewingViaBookmark = true;
+        bookmarkChannel = tab.channelId;
     } else if (updateSelection && "id" in tab) {
         selectTabById(tab.id);
+        persistTabs();
     }
 }
 
@@ -322,14 +333,36 @@ function closeTabById(id: number): boolean {
             nextId = openTabs[fallbackIndex]?.id;
         }
         selectedTabId = nextId;
+        const next = getSelectedTab();
+        if (next && !isViewingViaBookmark) visitTab(next, false);
     }
     persistTabs();
     return true;
 }
 
 function formatTabLabel(tab: TabEntry, index: number): string {
+    if (tab.name === tab.channelId) {
+        tab.name = resolveChannelName(tab.channelId);
+        tab.guildId ??= ChannelStore.getChannel(tab.channelId)?.guild_id ?? null;
+    }
     const badge = getNotificationBadge([tab.channelId]);
-    const base = tab.compact ? tab.name.slice(0, 12) : tab.name;
+    const compact = tab.compact && !(settings.store.compactAutoExpandSelected && tab.id === selectedTabId);
+    const width = Math.max(4, Math.round((settings.store.widerTabsAndBookmarks ? 22 : 14) * settings.store.tabWidthScale / 100));
+    const limit = compact ? 5 : width;
+    const name = Array.from(tab.name);
+    let base = name.length > limit ? name.slice(0, limit).join("") + "…" : tab.name;
+    if (typing.has(tab.channelId)) {
+        base += " (typing)";
+    } else if (!tab.guildId && settings.store.showStatusIndicators) {
+        const channel = ChannelStore.getChannel(tab.channelId);
+        const recipient = channel?.recipients?.[0];
+        const id = typeof recipient === "string" ? recipient : recipient?.id ?? channel?.recipient_ids?.[0];
+        const presence = channel?.type === 1 && id && PresenceStore.getPresence(id);
+        if (presence?.status && presence.status !== "offline") {
+            const mobile = presence.client_status?.mobile === "online" && presence.status === "online";
+            base += ` (${mobile ? "mobile" : presence.status})`;
+        }
+    }
     const withBadge = badge.text ? `${base} [${badge.text}]` : base;
     if (!settings.store.showTabNumbers) return withBadge;
     return settings.store.tabNumberPosition === "right"
@@ -463,6 +496,14 @@ const settings = definePluginSettings({
     oneTabPerServer: { type: OptionType.BOOLEAN, description: "Limit to one tab per server, so opening a new channel in that server will use the existing tab.", default: false, restartNeeded: false },
     maxOpenTabs: { type: OptionType.SLIDER, description: "Maximum number of open tabs (0 = unlimited)", markers: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20], default: 0, restartNeeded: false },
 });
+
+if (nativeTabs) {
+    for (const [key, option] of Object.entries(settings.def)) {
+        if (!["tabSet", "showBookmarkBar", "bookmarkNotificationDot", "persistUnreadCountFallback"].includes(key)) {
+            Object.assign(option, { hidden: true });
+        }
+    }
+}
 
 function renderKeybindSettings(): Equicord.UiNode {
     const entries: Array<{
@@ -610,6 +651,7 @@ function handleKeybindAction(action: string, value?: string): void {
 }
 
 function renderTabSetPreview(): Equicord.UiNode {
+    if (nativeTabs) return renderBookmarkRow() ?? { type: "text", text: "No bookmarks", color: "muted" };
     const presets = presetTabsByAccount[accountKey()] ?? [];
     const presetRow: Equicord.UiNode[] = presets.length
         ? presets.map((tab, i) => ({
@@ -618,7 +660,7 @@ function renderTabSetPreview(): Equicord.UiNode {
             label: `#${tab.name}`,
             variant: "secondary" as const,
             size: "small" as const,
-            action: `visit:${tab.id}`,
+            action: `preset:${i}`,
         }))
         : [{ type: "text", text: "No startup preset tabs saved.", color: "muted", size: 12 }];
 
@@ -652,13 +694,29 @@ function renderTabSetPreview(): Equicord.UiNode {
     };
 }
 
-function renderBookmarkRow(): Equicord.UiNode | null {
+function renderBookmarkRow(inline = false): Equicord.UiNode | null {
     if (!settings.store.showBookmarkBar) return null;
     const bookmarks = getBookmarks();
     const showDots = Boolean(settings.store.bookmarkNotificationDot);
     const items: Equicord.UiNode[] = [];
 
+    if (nativeTabs && inline) {
+        const current = SelectedChannelStore.getChannelId();
+        const saved = !!current && !!findBookmarkByChannelId(current);
+        items.push({
+            type: "button",
+            id: "bookmark-current",
+            label: "",
+            tooltip: saved ? "Remove Bookmark" : "Bookmark Channel",
+            icon: "icons/Star.svg",
+            active: saved,
+            action: "bookmark",
+            size: "small",
+        });
+    }
+
     bookmarks.forEach((item, index) => {
+        if (inline && items.length > 3) return;
         if (!isBookmarkFolder(item)) {
             const badge = showDots ? getNotificationBadge([item.channelId]) : { text: null, hasMention: false };
             items.push({
@@ -693,6 +751,7 @@ function renderBookmarkRow(): Equicord.UiNode | null {
 
         if (isOpen) {
             item.bookmarks.forEach((child, childIdx) => {
+                if (inline && items.length > 3) return;
                 const badge = showDots ? getNotificationBadge([child.channelId]) : { text: null, hasMention: false };
                 items.push({
                     type: "button",
@@ -709,19 +768,26 @@ function renderBookmarkRow(): Equicord.UiNode | null {
     });
 
     if (items.length === 0) return null;
-    return { type: "row", gap: 4, wrap: true, children: items };
+    if (inline && items.length > 3) {
+        items.splice(3, items.length, { type: "button", id: "more-bookmarks", label: "…", action: "manage", size: "small" });
+    }
+    return { type: "row", gap: 4, wrap: !inline, children: items };
 }
 
-function tabBarNode(): Equicord.UiNode {
+function tabBarNode(inline = false): Equicord.UiNode {
+    if (nativeTabs) return renderTabSetPreview();
     const selected = getSelectedTab();
-    const tabButtons: Equicord.UiNode[] = openTabs.length
-        ? openTabs.map((tab, index) => {
+    const index = openTabs.findIndex(tab => tab.id === selectedTabId);
+    const start = inline ? Math.max(0, Math.min(index - 1, openTabs.length - 3)) : 0;
+    const visible = inline ? openTabs.slice(start, start + 3) : openTabs;
+    const tabButtons: Equicord.UiNode[] = visible.length
+        ? visible.map((tab, offset) => {
             const isSelected = !isViewingViaBookmark && tab.id === selectedTabId;
             const badge = getNotificationBadge([tab.channelId]);
             return {
                 type: "button",
                 id: `tab-${tab.id}`,
-                label: formatTabLabel(tab, index),
+                label: formatTabLabel(tab, start + offset),
                 action: `visit:${tab.id}`,
                 color: badge.hasMention ? "danger" : "default",
                 variant: isSelected ? "primary" : "secondary",
@@ -730,8 +796,23 @@ function tabBarNode(): Equicord.UiNode {
         })
         : [{ type: "text", text: "No open channel tabs.", color: "muted", size: 12 }];
 
+    if (inline) {
+        if (!selected) tabButtons.length = 0;
+        const add: Equicord.UiNode = { type: "button", id: "new-tab", label: "+", action: "new", size: "small" };
+        if (settings.store.newTabButtonBehavior) tabButtons.push(add);
+        else tabButtons.unshift(add);
+        if (selected) {
+            tabButtons.push({ type: "button", id: "close-tab", label: "×", action: "close", size: "small" });
+        }
+        tabButtons.push({ type: "button", id: "manage-tabs", label: "…", action: "manage", size: "small" });
+        return { type: "row", gap: 3, children: tabButtons };
+    }
     if (selected) {
         tabButtons.push(
+            { type: "button", id: "move-left", label: "←", action: "left", size: "small", disabled: index <= 0 },
+            { type: "button", id: "move-right", label: "→", action: "right", size: "small", disabled: index === openTabs.length - 1 },
+            { type: "button", id: "compact-tab", label: selected.compact ? "Expand" : "Compact", action: "compact", size: "small" },
+            { type: "button", id: "bookmark-tab", label: findBookmarkByChannelId(selected.channelId) ? "Remove Bookmark" : "Bookmark", action: "bookmark", size: "small" },
             { type: "button", id: "close-tab", label: "Close Selected Tab", icon: "icons/XSmall.svg", action: "close", variant: "danger_secondary", size: "small" },
         );
     }
@@ -755,8 +836,53 @@ function findBookmarkByChannelId(channelId: string): BookmarkEntry | undefined {
     return undefined;
 }
 
+function toggleBookmark(channelId: string) {
+    const entries = getBookmarks();
+    const exists = findBookmarkByChannelId(channelId);
+    const next: BookmarkItem[] = [];
+    for (const item of entries) {
+        if (isBookmarkFolder(item)) next.push({ ...item, bookmarks: item.bookmarks.filter(b => b.channelId !== channelId) });
+        else if (item.channelId !== channelId) next.push(item);
+    }
+    if (!exists) {
+        const guildId = ChannelStore.getChannel(channelId)?.guild_id ?? null;
+        next.push({ channelId, guildId, name: resolveChannelName(channelId) });
+    }
+    settings.store.bookmarks = { ...settings.store.bookmarks, [accountKey()]: next };
+}
+
 function handleTabAction(action: string, valueOrChannelId?: string): void {
-    if (action === "save-preset") {
+    if (action === "manage") {
+        manager = openModal({
+            title: nativeTabs ? "Bookmarks" : "Channel Tabs",
+            body: tabBarNode(),
+            onAction(action) {
+                handleTabAction(action);
+                if (action.startsWith("visit")) manager?.close();
+                else manager?.update({ body: tabBarNode() });
+            },
+            onClose() { manager = undefined; },
+        });
+    } else if (action === "new") {
+        const id = SelectedChannelStore.getChannelId();
+        if (id) openChannelTab(id, { switchToTab: true, bypassOneTabPerServer: true });
+    } else if (action === "bookmark") {
+        const id = nativeTabs ? SelectedChannelStore.getChannelId() : getSelectedTab()?.channelId;
+        if (id) toggleBookmark(id);
+    } else if (action === "compact") {
+        const tab = getSelectedTab();
+        if (tab) tab.compact = !tab.compact;
+        persistTabs();
+    } else if (action === "left" || action === "right") {
+        const i = openTabs.findIndex(t => t.id === selectedTabId);
+        const j = i + (action === "left" ? -1 : 1);
+        if (i < 0 || j < 0 || j >= openTabs.length) return;
+        [openTabs[i], openTabs[j]] = [openTabs[j], openTabs[i]];
+        persistTabs();
+    } else if (action.startsWith("preset:")) {
+        const preset = presetTabsByAccount[accountKey()]?.[Number(action.slice(7))];
+        if (preset) visitTab(preset, false);
+    } else if (action === "save-preset") {
         savePresetTabs();
         return;
     } else if (action === "close" && selectedTabId !== undefined) {
@@ -798,7 +924,8 @@ function matchesKeybind(event: KeyboardEvent, keybindString: string): boolean {
 function handleKeyDown(event: KeyboardEvent): void {
     if (event.textInputFocused !== false && !event.ctrlKey && !event.metaKey && !event.altKey) return;
 
-    if (event.textInputFocused === false && settings.store.enableNumberKeySwitching && /^[1-9]$/.test(event.key)) {
+    if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+        && event.textInputFocused === false && settings.store.enableNumberKeySwitching && /^[1-9]$/.test(event.key)) {
         const number = Number(event.key);
         const tab = openTabs[number - 1];
         if (tab && number <= settings.store.numberKeySwitchCount) {
@@ -817,7 +944,7 @@ function handleKeyDown(event: KeyboardEvent): void {
     if (settings.store.enableNewTabShortcut && matchesKeybind(event, settings.store.newTabKeybind)) {
         event.preventDefault();
         const cid = SelectedChannelStore.getChannelId();
-        if (cid) openChannelTab(cid, { switchToTab: true });
+        if (cid) openChannelTab(cid, { switchToTab: true, bypassOneTabPerServer: true });
         return;
     }
 
@@ -857,13 +984,24 @@ function openFromContext(event: Equicord.UiClickEvent): void {
     );
 }
 
-const contextMenuPatch: NavContextMenuPatchCallback = children => {
-    const menuItem = { id: "open-link-in-tab", label: "Open in New Tab", icon: "icons/ChannelListPlus.svg", onClick: openFromContext };
+const contextMenuPatch: NavContextMenuPatchCallback = (children, { channelId, navId }) => {
+    const items: Equicord.ContextMenuRow[] = nativeTabs ? [] : [
+        { id: "open-link-in-tab", label: "Open in New Tab", icon: "icons/ChannelListPlus.svg", onClick: openFromContext },
+    ];
+    if (channelId && navId !== "user-context") {
+        items.push({
+            id: "bookmark-channel",
+            label: findBookmarkByChannelId(channelId) ? "Remove Bookmark" : "Bookmark Channel",
+            icon: "icons/Star.svg",
+            onClick: () => toggleBookmark(channelId),
+        });
+    }
+    if (!items.length) return;
     const group = findGroupChildrenByChildId("channel-copy-link", children);
     if (group) {
-        group.push(menuItem);
+        group.push(...items);
     } else {
-        children.splice(-1, 0, [menuItem]);
+        children.splice(-1, 0, items);
     }
 };
 
@@ -905,6 +1043,7 @@ async function hydrateFromStorage(expectedRun: number): Promise<void> {
 
     openTabs = [];
     selectedTabId = undefined;
+    if (nativeTabs) return;
 
     if (settings.store.onStartup === "preset") {
         const list = presetTabsByAccount[key];
@@ -930,11 +1069,18 @@ async function hydrateFromStorage(expectedRun: number): Promise<void> {
         }
     }
 
-    if (selectedTabId !== undefined) openTabHistory = [selectedTabId];
+    openTabHistory = selectedTabId === undefined ? [] : [selectedTabId];
+    const selected = getSelectedTab();
+    if (selected) visitTab(selected, false);
+    else {
+        const channel = SelectedChannelStore.getChannelId();
+        if (channel && settings.store.onStartup !== "nothing") openChannelTab(channel, { switchToTab: true });
+    }
 }
 
 definePlugin({
     name: "ChannelTabs",
+    requiresRestart: true,
     description: "Group your commonly visited channels in tabs, like a browser",
     tags: ["Appearance", "Customisation", "Organisation", "Servers"],
     authors: [Devs.TheSun, Devs.TheKodeToad, EquicordDevs.keifufu, Devs.Nickyux, EquicordDevs.DiabeloDEV, EquicordDevs.justjxke, EquicordDevs.keircn],
@@ -942,51 +1088,137 @@ definePlugin({
     contextMenus: {
         "channel-mention-context": contextMenuPatch,
         "channel-context": contextMenuPatch,
+        "thread-context": contextMenuPatch,
         "user-context": contextMenuPatch,
         "gdm-context": contextMenuPatch,
     },
 
     async start() {
         const myRun = ++runId;
-        addKeyListener("keydown", handleKeyDown);
-
+        loadedAccount = accountKey();
+        if (!nativeTabs) {
+            addKeyListener("keydown", handleKeyDown);
+            removeTabs = addHeaderBarButton("channel-tabs", () => ({
+                node: tabBarNode(true),
+                onAction: ({ action }) => handleTabAction(action ?? ""),
+            }));
+        }
+        removeBookmarks = addChannelToolbarButton("channel-bookmarks", () => {
+            const node = renderBookmarkRow(true);
+            return node ? { node, onAction: ({ action }) => handleTabAction(action ?? "") } : null;
+        });
         await hydrateFromStorage(myRun);
     },
 
     stop() {
         runId++;
-        removeKeyListener("keydown", handleKeyDown);
+        if (!nativeTabs) removeKeyListener("keydown", handleKeyDown);
+        removeTabs?.();
+        removeBookmarks?.();
+        removeTabs = removeBookmarks = undefined;
+        manager?.close();
+        manager = undefined;
+        lastNavigation = 0;
+        loadedAccount = bookmarkChannel = undefined;
         isViewingViaBookmark = false;
         selectedTabId = undefined;
         openTabs = [];
         openTabHistory = [];
+        typing.clear();
         unreadStates.clear();
         expandedFolders.clear();
         keybindError = null;
     },
 
     gateway: {
-        READY(data: { read_state?: { entries?: { id?: string; mention_count?: number; }[]; }; }) {
+        "equicord:channel-select"({ channelId }: { channelId: string; }) {
+            if (nativeTabs) return;
+            if (!channelId || loadedAccount !== accountKey()) return;
+            if (isViewingViaBookmark && bookmarkChannel === channelId) return;
+            isViewingViaBookmark = false;
+            bookmarkChannel = undefined;
+            const current = getSelectedTab();
+            if (current?.channelId === channelId) return;
+            const existing = openTabs.find(tab => tab.channelId === channelId);
+            if (existing && (settings.store.switchToExistingTab || settings.store.createNewTabIfNotExists)) {
+                selectTabById(existing.id);
+                persistTabs();
+                return;
+            }
+            const now = Date.now();
+            const rapid = settings.store.enableRapidNavigation && now - lastNavigation < settings.store.rapidNavigationThreshold * 1000;
+            lastNavigation = now;
+            if (!current || (settings.store.createNewTabIfNotExists && !rapid)) {
+                openChannelTab(channelId, { switchToTab: true });
+                return;
+            }
+            current.channelId = channelId;
+            current.guildId = ChannelStore.getChannel(channelId)?.guild_id ?? null;
+            current.name = resolveChannelName(channelId);
+            delete current.messageId;
+            persistTabs();
+        },
+        READY(data: { read_state?: { entries?: { id?: string; mention_count?: number; last_message_id?: string; }[]; }; }) {
+            typing.clear();
+            if (loadedAccount !== accountKey()) {
+                manager?.close();
+                openTabs = [];
+                openTabHistory = [];
+                selectedTabId = undefined;
+                expandedFolders.clear();
+                unreadStates.clear();
+                isViewingViaBookmark = false;
+                lastNavigation = 0;
+                bookmarkChannel = undefined;
+                loadedAccount = accountKey();
+                void hydrateFromStorage(++runId);
+            }
             const entries = data?.read_state?.entries;
             if (Array.isArray(entries)) {
+                const tracked = new Set(openTabs.map(tab => tab.channelId));
+                for (const item of getBookmarks()) {
+                    if (isBookmarkFolder(item)) {
+                        for (const bookmark of item.bookmarks) tracked.add(bookmark.channelId);
+                    } else tracked.add(item.channelId);
+                }
                 for (const rs of entries) {
                     if (typeof rs?.id !== "string") continue;
                     const mentionCount = Number(rs.mention_count) || 0;
-                    if (mentionCount > 0) {
-                        unreadStates.set(rs.id, {
-                            channelId: rs.id,
-                            hasUnread: true,
-                            mentionCount,
-                            unreadCount: Math.max(mentionCount, unreadStates.get(rs.id)?.unreadCount ?? 0),
-                        });
-                    }
+                    if (!mentionCount && !unreadStates.has(rs.id) && !tracked.has(rs.id)) continue;
+                    const latest = ChannelStore.getChannel(rs.id)?.last_message_id;
+                    const ack = rs.last_message_id;
+                    const unread = typeof latest === "string" && typeof ack === "string"
+                        ? latest.length > ack.length || (latest.length === ack.length && latest > ack)
+                        : unreadStates.get(rs.id)?.hasUnread ?? false;
+                    unreadStates.set(rs.id, {
+                        channelId: rs.id,
+                        hasUnread: mentionCount > 0 || unread,
+                        mentionCount,
+                        unreadCount: mentionCount,
+                    });
                 }
                 persistUnreadFallbacks();
             }
         },
+        TYPING_START({ channel_id: channelId, user_id: userId }: { channel_id: string; user_id: string; }) {
+            if (!userId || userId === accountKey() || !openTabs.some(tab => tab.channelId === channelId)) return;
+            const users = typing.get(channelId) ?? new Map<string, number>();
+            typing.set(channelId, users);
+            clearTimeout(users.get(userId));
+            users.set(userId, setTimeout(() => {
+                users.delete(userId);
+                if (!users.size && typing.get(channelId) === users) typing.delete(channelId);
+            }, 10_000));
+        },
         MESSAGE_CREATE(msg: Record<string, any>) {
             const cid = typeof msg?.channel_id === "string" ? msg.channel_id : "";
             if (!cid) return;
+            const users = typing.get(cid);
+            if (users) {
+                clearTimeout(users.get(msg.author?.id));
+                users.delete(msg.author?.id);
+                if (!users.size) typing.delete(cid);
+            }
             const myId = UserStore.getCurrentUser()?.id;
             if (myId && msg?.author?.id === myId) return;
 

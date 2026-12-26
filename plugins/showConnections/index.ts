@@ -132,7 +132,9 @@ definePlugin({
     settings,
 
     renderProfileSection: {
-        async render({ userId }) {
+        includeModal: true,
+        async render({ userId, isModal }) {
+            if (isModal && !settings.store.showOnModal) return null;
             const profile = equicord.stores.profile(userId);
             const accounts = profile?.connected_accounts;
             if (!Array.isArray(accounts) || !accounts.length) return null;

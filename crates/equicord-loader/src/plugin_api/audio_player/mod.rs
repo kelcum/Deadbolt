@@ -47,6 +47,7 @@ pub struct Sound {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
     Load(Sound),
+    Analyze(Sound),
     Set(Sound),
     Play { looping: bool },
     Pause,
@@ -97,6 +98,7 @@ impl Op {
     pub fn read(name: &str, value: &Value) -> Option<Op> {
         Some(match name {
             "load" => Op::Load(Sound::read(value)),
+            "analyze" => Op::Analyze(Sound::read(value)),
             "set" => Op::Set(Sound::read(value)),
             "play" => Op::Play { looping: false },
             "loop" => Op::Play { looping: true },
@@ -195,7 +197,7 @@ fn process(sound: &mut Sound) {
 
 fn processed(owner: &str, mut op: Op) -> Op {
     // Phoenix's own sounds went through `process_bundled`.
-    if let Op::Load(sound) | Op::Set(sound) = &mut op
+    if let Op::Load(sound) | Op::Analyze(sound) | Op::Set(sound) = &mut op
         && owner != PHOENIX
     {
         process(sound);
@@ -305,6 +307,7 @@ enum Command {
         owner: String,
         id: u32,
         player: Result<(os::Player, Option<pcm::Mix>), String>,
+        samples: Option<pcm::Samples>,
     },
 }
 
@@ -314,7 +317,7 @@ static WORKER: Mutex<Option<Sender<Command>>> = Mutex::new(None);
 #[cfg(test)]
 static TEST_OPS: Mutex<Vec<(String, u32, Op)>> = Mutex::new(Vec::new());
 
-#[cfg(test)]
+#[cfg(all(test, feature = "quickjs"))]
 pub fn take_ops() -> Vec<(String, u32, Op)> {
     std::mem::take(&mut *TEST_OPS.lock().unwrap())
 }
@@ -366,6 +369,7 @@ pub fn play_for_phoenix(sound: Sound) {
 struct Player {
     os: Option<os::Player>,
     mix: Option<pcm::Mix>,
+    samples: Option<pcm::Samples>,
     loaded: bool,
     playing: bool,
     looping: bool,
@@ -402,7 +406,12 @@ impl<Emit: Fn(&str, u32, &'static str, Value)> Players<Emit> {
             };
             match command {
                 Ok(Command::Op { owner, id, op }) => self.apply(owner, id, op),
-                Ok(Command::Opened { owner, id, player }) => self.opened(owner, id, player),
+                Ok(Command::Opened {
+                    owner,
+                    id,
+                    player,
+                    samples,
+                }) => self.opened(owner, id, player, samples),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -415,18 +424,30 @@ impl<Emit: Fn(&str, u32, &'static str, Value)> Players<Emit> {
             self.players.retain(|(other, _), _| *other != owner);
             return;
         }
-        if let Op::Load(sound) = op {
+        let analyze = matches!(op, Op::Analyze(_));
+        if let Op::Load(sound) | Op::Analyze(sound) = op {
             let (commands, audio) = (self.commands.clone(), sound.audio.clone());
             let key = (owner.clone(), id);
             let spawned = std::thread::Builder::new()
                 .name("equicord-audio-open".to_owned())
                 .spawn(move || {
                     let player = pcm::Mix::open(&audio);
-                    let _ = commands.send(Command::Opened { owner, id, player });
+                    let samples = if analyze && player.is_ok() {
+                        pcm::Samples::open(&audio)
+                    } else {
+                        None
+                    };
+                    let _ = commands.send(Command::Opened {
+                        owner,
+                        id,
+                        player,
+                        samples,
+                    });
                 });
             let player = Player {
                 os: None,
                 mix: None,
+                samples: None,
                 loaded: false,
                 playing: false,
                 looping: false,
@@ -500,25 +521,34 @@ impl<Emit: Fn(&str, u32, &'static str, Value)> Players<Emit> {
                 }
             }
             Op::State { request } => {
+                let time = os.as_ref().map_or(player.start, |os| os.time());
                 let state = json!({
-                    "time": os.as_ref().map_or(player.start, |os| os.time()),
+                    "time": time,
+                    "samples": player.samples.as_ref().and_then(|samples| samples.at(time)),
                     "duration": os.as_ref().map(|os| os.duration()),
                     "paused": !player.playing,
                     "muted": player.muted,
                 });
                 (self.emit)(&key.0, request, "state", state);
             }
-            Op::Load(_) | Op::Delete | Op::Clear => {}
+            Op::Load(_) | Op::Analyze(_) | Op::Delete | Op::Clear => {}
         }
     }
 
-    fn opened(&mut self, owner: String, id: u32, opened: Result<(os::Player, Option<pcm::Mix>), String>) {
+    fn opened(
+        &mut self,
+        owner: String,
+        id: u32,
+        opened: Result<(os::Player, Option<pcm::Mix>), String>,
+        samples: Option<pcm::Samples>,
+    ) {
         let key = (owner, id);
         match opened {
             Ok((os, mix)) => {
                 if let Some(player) = self.players.get_mut(&key) {
                     player.os = Some(os);
                     player.mix = mix;
+                    player.samples = samples;
                 }
             }
             Err(error) => self.fail(key, error),

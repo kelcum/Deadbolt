@@ -54,7 +54,7 @@ impl ScrollOffset {
         unsafe { &mut *self.0.add(X).cast::<f32>() }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
     pub(crate) fn y_mut(&mut self) -> &mut f32 {
         // SAFETY: `new`'s contract keeps the box live on this thread, and the borrow is tied to this handle.
         unsafe { &mut *self.0.add(Y).cast::<f32>() }
@@ -112,7 +112,7 @@ mod tests {
         assert_eq!(memory, rc_box(2, 1, 0, -8.0, -40.0));
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
     #[test]
     fn y_mut_writes_only_y() {
         let mut memory = rc_box(2, 1, 0, 12.5, -40.0);

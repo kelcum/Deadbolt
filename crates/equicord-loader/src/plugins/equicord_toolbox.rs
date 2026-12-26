@@ -21,8 +21,10 @@ const ROW_HEIGHT: f32 = 32.0;
 const WIDTH: f32 = 200.0;
 const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const PLUGIN_ROWS: &str = "equicord-toolbox-plugins";
+const SECTION_ROWS: &str = "equicord-toolbox-sections";
 const SEARCH: &str = "toolbox-plugin-search";
 const PLUGIN_PANEL_HEIGHT: f32 = 288.0;
+const MAX_SECTIONS_HEIGHT: f32 = 520.0;
 const CHOICES_LIST_HEIGHT: f32 = 276.0;
 const SEARCH_BOX_HEIGHT: f32 = 36.0;
 const SEPARATOR_HEIGHT: f32 = 13.0;
@@ -59,7 +61,6 @@ enum Page {
     Plugins,
     Settings(&'static str),
     SettingChoices(&'static str, &'static str),
-    Actions(&'static str),
 }
 
 static PAGE: Mutex<Option<Page>> = Mutex::new(None);
@@ -101,6 +102,7 @@ fn toggle() {
         }
         lock(&QUERY).clear();
         Gpui.reset_menu_scroll(PLUGIN_ROWS);
+        Gpui.reset_menu_scroll(SECTION_ROWS);
         Gpui.reset_menu_navigation();
         crate::bridge::refresh_toolbox();
         Some(Page::Home)
@@ -187,17 +189,23 @@ fn column(g: &Gpui, panel: Div, offset: f32) -> Div {
 }
 
 fn actions(g: &Gpui, mut body: Div, plugin: &Plugin, hover: Option<fn(&'static str)>) -> Div {
-    let bridge_labels = crate::bridge::toolbox_labels(plugin);
-    let labels = plugin
+    let bridge_rows = crate::bridge::toolbox_rows(plugin);
+    let rows = plugin
         .toolbox_actions
         .iter()
-        .map(|action| action.label)
-        .chain(bridge_labels.iter().copied());
-    for label in labels {
+        .map(|action| (action.label, None))
+        .chain(bridge_rows.iter().copied());
+    for (label, checked) in rows {
         let Ok(id) = interned(&format!("{}:{label}", plugin.name)) else {
             continue;
         };
-        let item = g.menu_row(id, label, MenuMark::None, false, run_action);
+        let item = g.menu_row(
+            id,
+            label,
+            checked.map_or(MenuMark::None, MenuMark::Checkbox),
+            false,
+            run_action,
+        );
         let item = match hover {
             Some(hover) => g.on_menu_hover(item, id, hover),
             None => item,
@@ -534,33 +542,25 @@ fn menu(g: &Gpui) -> Div {
     let contributors: Vec<_> = enabled
         .iter()
         .copied()
-        .filter(|plugin| !plugin.toolbox_actions.is_empty() || !crate::bridge::toolbox_labels(plugin).is_empty())
+        .filter_map(|plugin| {
+            let count = plugin.toolbox_actions.len() + crate::bridge::toolbox_rows(plugin).len();
+            (count > 0).then_some((plugin, count))
+        })
         .collect();
-    if contributors.len() > 5 {
-        main = g.child(main, separator(g));
-    }
-    let actions_start = (if show_plugins { 3.0 } else { 2.0 }) * ROW_HEIGHT + SEPARATOR_HEIGHT;
-    let mut action_submenu = None;
-    for (index, plugin) in contributors.iter().enumerate() {
-        if contributors.len() > 5 {
-            let selected = matches!(page, Page::Actions(name) if name == plugin.name);
-            if selected {
-                action_submenu = Some((*plugin, actions_start + index as f32 * ROW_HEIGHT));
-            }
-            let Ok(id) = interned(&format!("toolbox-action-group:{}", plugin.name)) else {
-                continue;
-            };
-            main = g.child(
-                main,
-                g.menu_modal_row(
-                    id,
-                    plugin.name,
-                    plugin.name,
-                    open_settings,
-                    Some((selected, |name| go(Page::Actions(name)))),
-                ),
-            );
-        } else {
+    let sections_height: f32 = contributors
+        .iter()
+        .map(|(_, count)| SEPARATOR_HEIGHT + (*count + 1) as f32 * ROW_HEIGHT)
+        .sum();
+    if sections_height > MAX_SECTIONS_HEIGHT {
+        let mut sections = g.stack(0.0);
+        for (plugin, _) in contributors {
+            sections = g.child(sections, separator(g));
+            sections = g.child(sections, heading(g, plugin.name));
+            sections = actions(g, sections, plugin, Some(|_| go(Page::Home)));
+        }
+        main = g.child(main, g.menu_scroll(sections, SECTION_ROWS, MAX_SECTIONS_HEIGHT));
+    } else {
+        for (plugin, _) in contributors {
             main = g.child(main, separator(g));
             main = g.child(main, heading(g, plugin.name));
             main = actions(g, main, plugin, Some(|_| go(Page::Home)));
@@ -591,13 +591,6 @@ fn menu(g: &Gpui) -> Div {
                 panels = g.child(panels, column(g, settings, top));
             }
             panels = g.child(panels, column(g, list.panel, plugin_top));
-        }
-        Page::Actions(_) => {
-            if let Some((plugin, top)) = action_submenu {
-                g.menu_navigation_panel(1, None);
-                let section = g.child(g.menu_panel(WIDTH), heading(g, plugin.name));
-                panels = g.child(panels, column(g, actions(g, section, plugin, None), top));
-            }
         }
     }
     g.child(panels, column(g, main, 0.0))

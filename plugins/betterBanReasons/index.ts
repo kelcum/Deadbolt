@@ -1,5 +1,9 @@
 import { definePluginSettings } from "@api/Settings";
-import { Devs, EquicordDevs } from "@utils/constants";
+import { GuildStore, PermissionStore, UserStore } from "@api/Stores";
+import { copyToClipboard } from "@utils/clipboard";
+import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
+import { openModal } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 interface BanReason {
@@ -136,7 +140,7 @@ const settings = definePluginSettings({
     },
     isTextInputDefault: {
         type: OptionType.BOOLEAN,
-        description: 'Shows a text input instead of a select menu by default. (Equivalent to clicking the "Other" option)',
+        description: "Start with a custom reason instead of a preset.",
         default: false,
     },
 });
@@ -149,6 +153,53 @@ definePlugin({
     tags: ["Appearance", "Customisation"],
     authors: [Devs.Inbestigator, EquicordDevs.yonn2222],
     settings,
+
+    contextMenus: {
+        "user-context"(children, { userId, guildId }) {
+            if (!guildId || !userId || userId === UserStore.getCurrentUser()?.id || !copyToClipboard) return;
+            const guild = GuildStore.getGuild(guildId);
+            if (!guild || !PermissionStore.can(PermissionsBits.BAN_MEMBERS, guild)) return;
+            children.push({
+                id: "prepare-ban-reason", label: "Copy Ban Reason",
+                onClick() {
+                    const presets = getStoredReasons().filter(reason => reason.text.trim());
+                    let index = settings.store.isTextInputDefault || !presets.length ? -1 : 0;
+                    let draft = "";
+                    function body(): Equicord.UiNode {
+                        const preset = presets[index];
+                        const duration = DELETE_DURATION_OPTIONS.find(option => option.value === String(preset?.deleteSeconds));
+                        const children: Equicord.UiNode[] = [];
+                        if (presets.length) children.push({
+                            type: "select", id: "reason", action: "select", value: String(index),
+                            options: [
+                                ...presets.map(({ text }, i) => ({ label: text, value: String(i) })),
+                                { label: "Other", value: "-1" },
+                            ],
+                        });
+                        if (!preset) children.push({ type: "input", id: "other", action: "input", value: draft, placeholder: "Reason" });
+                        if (duration) children.push({ type: "text", text: "Message deletion: " + duration.label, color: "muted" });
+                        return { type: "stack", gap: 8, children };
+                    }
+                    const modal = openModal({
+                        title: "Copy Ban Reason", size: "sm", body: body(),
+                        footer: [{ label: "Copy", action: "copy" }],
+                        onAction(action, value) {
+                            if (action === "input") draft = value ?? "";
+                            if (action === "select") {
+                                index = Number(value);
+                                modal.update({ body: body() });
+                            }
+                            if (action !== "copy") return;
+                            const text = (presets[index]?.text ?? draft).trim();
+                            if (!text || !copyToClipboard?.(text)) return;
+                            modal.close();
+                            showToast?.("Paste the reason under Other in the ban dialog.", "success");
+                        },
+                    });
+                },
+            });
+        },
+    },
 
     onBeforeRestRequest(request) {
         if (request.method !== "PUT" || !BAN_ENDPOINT_RE.test(request.url)) return;

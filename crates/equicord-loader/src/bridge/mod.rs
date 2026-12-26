@@ -3,15 +3,18 @@ mod engine;
 #[cfg(not(feature = "quickjs"))]
 #[path = "stardust.rs"]
 mod engine;
+mod host;
 #[cfg(feature = "quickjs")]
 mod prelude_bytecode;
 #[cfg(not(feature = "quickjs"))]
 pub(crate) use engine::fetch_public;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(feature = "quickjs")]
+use std::collections::BTreeSet;
 use std::path::PathBuf;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -59,6 +62,30 @@ pub(crate) fn b64_decode(s: &str) -> Vec<u8> {
     out
 }
 
+pub(crate) fn b64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 fn before_limit(event: &str) -> Duration {
     match event {
         "READY" | "READY_SUPPLEMENTAL" | "equicord:send" | "equicord:edit" => READY_BEFORE_LIMIT,
@@ -67,7 +94,7 @@ fn before_limit(event: &str) -> Duration {
 }
 
 pub enum Task {
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     ToolboxClick {
         owner: &'static plugins::Plugin,
         label: &'static str,
@@ -132,14 +159,12 @@ pub enum Task {
         related: Option<crate::plugin_api::surface_classes::FocusTarget>,
     },
     Setting(String),
-    #[cfg(feature = "quickjs")]
     Image {
         plugin: String,
         id: u32,
         result: Result<crate::plugin_api::images::Output, String>,
         slot: crate::plugin_api::images::Slot,
     },
-    #[cfg(feature = "quickjs")]
     Settled {
         plugin: String,
         id: u32,
@@ -215,29 +240,59 @@ fn send(task: Task) -> bool {
     sender.is_some_and(|sender| sender.send(task).is_ok())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
+type ToolboxRow = (&'static str, Option<bool>);
+
+#[cfg(any(windows, test))]
 struct ToolboxActions {
     owner: &'static plugins::Plugin,
-    labels: Arc<[&'static str]>,
+    rows: Arc<[ToolboxRow]>,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 static TOOLBOX: Mutex<BTreeMap<&'static str, ToolboxActions>> = Mutex::new(BTreeMap::new());
 
-#[cfg(windows)]
-pub(crate) fn toolbox_labels(plugin: &plugins::Plugin) -> Arc<[&'static str]> {
+#[cfg(any(windows, test))]
+fn update_toolbox(owner: &'static plugins::Plugin, data: &str) {
+    let Ok(items) = serde_json::from_str::<Vec<(String, Option<bool>)>>(data) else {
+        return;
+    };
+    let rows: Arc<[ToolboxRow]> = items
+        .into_iter()
+        .filter_map(|(label, checked)| Some((crate::components::gpui::interned(&label).ok()?, checked)))
+        .collect();
+    let mut toolbox = TOOLBOX.lock().unwrap_or_else(|error| error.into_inner());
+    if toolbox
+        .get(owner.name)
+        .filter(|actions| std::ptr::eq(actions.owner, owner))
+        .map_or(&[][..], |actions| &actions.rows[..])
+        == &rows[..]
+    {
+        return;
+    }
+    if rows.is_empty() {
+        toolbox.remove(owner.name);
+    } else {
+        toolbox.insert(owner.name, ToolboxActions { owner, rows });
+    }
+    drop(toolbox);
+    let _ = crate::plugin_api::notifications::on_app(crate::components::gpui::Gpui::notify_current_view);
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn toolbox_rows(plugin: &plugins::Plugin) -> Arc<[ToolboxRow]> {
     TOOLBOX
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .get(plugin.name)
         .filter(|actions| std::ptr::eq(actions.owner, plugin) && plugin.enabled())
-        .map(|actions| actions.labels.clone())
+        .map(|actions| actions.rows.clone())
         .unwrap_or_default()
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(crate) fn toolbox_click(owner: &'static plugins::Plugin, label: &'static str) {
-    if toolbox_labels(owner).contains(&label) {
+    if toolbox_rows(owner).iter().any(|row| row.0 == label) {
         send(Task::ToolboxClick { owner, label });
     }
 }
@@ -551,6 +606,7 @@ fn parse_cow(code: Cow<'static, str>, userplugin: bool) -> Result<Source, String
             "name" | "description" => manifest[field] = Value::from(value),
             "enabled" => enabled = value == "true",
             "required" => required = value == "true",
+            "requiresRestart" => manifest[field] = Value::Bool(value == "true"),
             "vencord" => vencord = value == "true",
             "modified" => modified = value == "true",
             "patch" => patches.push(serde_json::from_str(value).map_err(|err| format!("a @patch is not JSON: {err}"))?),
@@ -606,15 +662,18 @@ fn parse_static(code: &'static str) -> Result<Source, String> {
     parse_cow(Cow::Borrowed(code), false)
 }
 
+#[cfg(feature = "quickjs")]
 pub(super) struct MetaEntry {
     code_hash: u64,
     settings: Value,
 }
 
+#[cfg(feature = "quickjs")]
 fn meta_cache_path() -> PathBuf {
     home().join("cache").join("plugin-meta.json")
 }
 
+#[cfg(feature = "quickjs")]
 fn load_meta_cache(path: &PathBuf) -> BTreeMap<String, MetaEntry> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return BTreeMap::new();
@@ -632,6 +691,7 @@ fn load_meta_cache(path: &PathBuf) -> BTreeMap<String, MetaEntry> {
         .collect()
 }
 
+#[cfg(feature = "quickjs")]
 fn prune_meta_cache(cache: &mut BTreeMap<String, MetaEntry>, sources: &[Source]) -> bool {
     let names: BTreeSet<&str> = sources.iter().map(|source| source.name.as_str()).collect();
     let cached = cache.len();
@@ -639,6 +699,7 @@ fn prune_meta_cache(cache: &mut BTreeMap<String, MetaEntry>, sources: &[Source])
     cache.len() != cached
 }
 
+#[cfg(feature = "quickjs")]
 fn meta_cache_json(cache: &BTreeMap<String, MetaEntry>) -> serde_json::Result<Vec<u8>> {
     let mut out = vec![b'{'];
     for (index, (name, entry)) in cache.iter().enumerate() {
@@ -654,6 +715,7 @@ fn meta_cache_json(cache: &BTreeMap<String, MetaEntry>) -> serde_json::Result<Ve
     Ok(out)
 }
 
+#[cfg(feature = "quickjs")]
 fn save_meta_cache(path: &PathBuf, cache: &BTreeMap<String, MetaEntry>) {
     let Some(dir) = path.parent() else {
         return;
@@ -870,3 +932,23 @@ pub fn start() {
 mod simulator;
 #[cfg(all(test, feature = "quickjs"))]
 mod tests;
+
+#[cfg(test)]
+mod access_view_tests {
+    #[test]
+    fn the_native_access_view_is_not_skipped_by_a_builtin() {
+        for &(_, code) in super::BUILTIN {
+            let Ok(source) = super::parse_static(code) else {
+                continue;
+            };
+            for patch in source.patches {
+                assert!(
+                    patch["find"].as_str() != Some("This client is only available for select users")
+                        || patch["skip"].as_str() != Some("load"),
+                    "{} skips the native access view",
+                    source.name,
+                );
+            }
+        }
+    }
+}

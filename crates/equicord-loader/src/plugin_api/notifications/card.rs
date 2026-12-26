@@ -195,12 +195,12 @@ pub fn miss() {
     tick(&mut state);
 }
 
-fn close(id: u64) -> Option<Card> {
+fn close(id: u64, context_menu: bool) -> Option<Card> {
     let mut state = state();
     if let Some(at) = state.toasts.iter().position(|(card, _)| card.id == id) {
         let (card, _) = state.toasts.remove(at);
         drop(state);
-        emit(CLOSE_EVENT, id);
+        crate::bridge::dispatch_event(CLOSE_EVENT, json!({ "id": id, "contextMenu": context_menu }));
         redraw();
         return Some(card);
     }
@@ -216,7 +216,7 @@ fn close(id: u64) -> Option<Card> {
         tick(&mut state);
     }
     drop(state);
-    emit(CLOSE_EVENT, card.id);
+    crate::bridge::dispatch_event(CLOSE_EVENT, json!({ "id": card.id, "contextMenu": context_menu }));
     redraw();
     Some(card)
 }
@@ -325,7 +325,7 @@ fn tick(state: &mut State) {
             let expired = state.elapsed >= limit;
             drop(state);
             if expired {
-                close(id);
+                close(id, false);
             } else {
                 redraw();
             }
@@ -346,13 +346,13 @@ fn on_click(id: [u64; 2], _app: *mut c_void) {
         Click::Restart => crate::patches::relaunch::request(),
     }
     if card.dismiss_on_click {
-        close(card.id);
+        close(card.id, false);
     }
 }
 
 fn on_dismiss(id: &str, _app: *mut c_void) {
     if let Ok(id) = id.parse() {
-        close(id);
+        close(id, true);
     }
 }
 
@@ -461,7 +461,7 @@ fn frame(g: &Gpui, card: &Card, elapsed: Duration) -> Div {
     let header = g.child(header, title);
     let cross = g.hover_icon("icons/XSmall.svg", 20.0, [0.0, 0.0, 0.7, 1.0], TEXT);
     let cross = g.attach_left_click_ids(cross, [card.id, 0], |id, _| {
-        close(id[0]);
+        close(id[0], false);
     });
     content = g.child(content, g.child(header, cross));
     if !card.body.is_empty() {
@@ -598,7 +598,7 @@ pub fn overlay() -> Vec<[u64; 4]> {
     columns
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "quickjs"))]
 pub fn drain() -> Vec<Card> {
     let mut state = state();
     let toasts: Vec<Card> = state.toasts.drain(..).map(|(card, _)| card).collect();

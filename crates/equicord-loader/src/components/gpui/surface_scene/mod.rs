@@ -7,7 +7,34 @@ mod sprite;
 
 static REM: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 
-pub(super) unsafe fn css_zoom(window: usize) -> Option<f32> {
+// The frame key is an HWND on Windows. Only Window::draw borrows a GPUI Window,
+// even when the paint replay hooks are unavailable.
+thread_local! {
+    static DRAW_WINDOW: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct RestoreWindow(usize);
+
+impl Drop for RestoreWindow {
+    fn drop(&mut self) {
+        DRAW_WINDOW.set(self.0);
+    }
+}
+
+pub(super) unsafe fn with_native_draw<T>(window: usize, draw: impl FnOnce() -> T) -> T {
+    let _restore = RestoreWindow(DRAW_WINDOW.replace(window));
+    let _visibility = super::surface_css::begin_visibility();
+    // SAFETY: the native draw hook holds the GPUI Window for the entire callback.
+    unsafe { runtime::with_native_draw(window, draw) }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn drawing_native_window() -> bool {
+    DRAW_WINDOW.get() != 0
+}
+
+pub(super) fn css_zoom() -> Option<f32> {
+    let window = std::num::NonZeroUsize::new(DRAW_WINDOW.get())?.get();
     let entry = *REM.get()?;
     // SAFETY: the locator checked the Window rem-size getter and draw holds the Window.
     let rem = unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(usize) -> f32>(entry)(window) };
@@ -15,7 +42,7 @@ pub(super) unsafe fn css_zoom(window: usize) -> Option<f32> {
 }
 pub(super) use runtime::{
     begin_frame, enter_paint, install_scaling, observe_style, remember_placement, scaling_ready, use_viewport,
-    viewport_size, with_native_draw,
+    viewport_size,
 };
 
 use iced_x86::{Instruction, Mnemonic, OpKind};
@@ -600,4 +627,18 @@ fn surface_transform_matches_native_sprite_and_hitbox_geometry() {
         .at([100.0, 20.0, 40.0, 12.0], right)
         .unwrap();
     assert_eq!(clipped_bounds(collapsed, child, None, viewport), None);
+}
+
+#[test]
+fn css_zoom_uses_only_the_current_native_draw_window() {
+    assert_eq!(css_zoom(), None);
+    {
+        let _outer = RestoreWindow(DRAW_WINDOW.replace(1));
+        {
+            let _inner = RestoreWindow(DRAW_WINDOW.replace(2));
+            assert_eq!(DRAW_WINDOW.get(), 2);
+        }
+        assert_eq!(DRAW_WINDOW.get(), 1);
+    }
+    assert_eq!(DRAW_WINDOW.get(), 0);
 }

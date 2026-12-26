@@ -1,0 +1,11 @@
+{
+  "version": "v0.1.0",
+  "archives": {
+    "stardust-aarch64-apple-darwin.tar.gz": "a7b3e444569ef1adc07eff722b58d10f9aae87d31480071227d7f2a0e6e51f61",
+    "stardust-aarch64-pc-windows-msvc.tar.gz": "7b0e57e3bc281884dccae29cfaedc39f9b480fe3e59bfb84b33fec4dca490bad",
+    "stardust-aarch64-unknown-linux-gnu.tar.gz": "8c7a2b054a49c068149066fc11ca6afae41e0c9dab87b9aa66ff544d651183a1",
+    "stardust-x86_64-apple-darwin.tar.gz": "e5cb0a0c9a95c09459b6029a9e7e783916dc2ba976b53d7ec8958f27c4534879",
+    "stardust-x86_64-pc-windows-msvc.tar.gz": "9e2da5bda7471311208b7797706659294f1c733b45a386ee53603c977db4eb83",
+    "stardust-x86_64-unknown-linux-gnu.tar.gz": "f3e18f3004eb82ed4606a6a85d42055032b9a4602bbd310910988690f5c7712e"
+  }
+}

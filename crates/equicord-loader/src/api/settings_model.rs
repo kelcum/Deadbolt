@@ -368,62 +368,6 @@ pub fn write_quiet(key: &str, value: Option<Value>) {
     save_logged(&text);
 }
 
-#[cfg(not(feature = "quickjs"))]
-pub(crate) fn save_worker_settings(
-    owner: &str,
-    expected: &mut serde_json::Map<String, Value>,
-    changes: &serde_json::Map<String, Value>,
-    removed: &[Value],
-) {
-    let Some(plugin) = crate::plugins::all().into_iter().find(|p| p.name == owner) else {
-        return;
-    };
-    let _writer = WRITER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Ok(mut values) = store().write() else { return };
-    let mut changed = false;
-    for (key, value) in changes
-        .iter()
-        .map(|(k, v)| (k.as_str(), Some(v)))
-        .chain(removed.iter().filter_map(Value::as_str).map(|key| (key, None)))
-    {
-        if key.is_empty()
-            || key.len() > 256
-            || key == "enabled"
-            || key.contains('.')
-            || key.chars().any(char::is_control)
-        {
-            continue;
-        }
-        let path = format!("plugins.{owner}.{key}");
-        if values.get(&path) != expected.get(key) || values.get(&path) == value {
-            continue;
-        }
-        if let Some(value) = value {
-            if (!expected.contains_key(key) && expected.len() >= 512)
-                || value.to_string().len() > TEXT_LIMIT
-                || plugin
-                    .settings
-                    .iter()
-                    .find(|s| s.key == path)
-                    .is_some_and(|s| !s.accepts(value))
-            {
-                continue;
-            }
-            expected.insert(key.to_owned(), value.clone());
-            values.insert(path, value.clone());
-        } else {
-            expected.remove(key);
-            values.remove(&path);
-        }
-        changed = true;
-    }
-    if changed {
-        let text = text_of(&values);
-        drop(values);
-        save_logged(&text);
-    }
-}
-
 pub fn on_change(listener: fn(&str)) {
     if let Ok(mut listeners) = LISTENERS.write() {
         listeners.push(listener);

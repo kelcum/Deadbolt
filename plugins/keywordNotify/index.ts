@@ -3,7 +3,7 @@ import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
 import { ChannelStore, MessageStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
-import { openExternal } from "@utils/native";
+import { openChannel, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 type ListType = "BlackList" | "Whitelist";
@@ -29,6 +29,7 @@ interface LoggedMessage {
 
 const ENTRIES_KEY = "keywordEntries";
 const LOG_KEY = "keywordLog";
+const PAGE_SIZE = 10;
 
 const PRIORITY_OPTIONS = [
     { label: "Blacklist Priority", value: "BlackList" },
@@ -39,6 +40,7 @@ let selfId: string | null = null;
 const channelGuilds = new Map<string, string>();
 const expanded = new Set<string>();
 let nextId = 1;
+let logPage = 0;
 
 function getSelfId(): string | null {
     return selfId ?? (UserStore.getCurrentUser()?.id ? String(UserStore.getCurrentUser()!.id) : null);
@@ -103,15 +105,6 @@ function saveLog(entries: LoggedMessage[]): void {
     Storage.set(LOG_KEY, entries as unknown as Equicord.Json);
 }
 
-function safeMatchesRegex(str: unknown, regex: string, flags: string): boolean {
-    if (typeof str !== "string" || !regex) return false;
-    try {
-        return new RegExp(regex, flags).test(str);
-    } catch {
-        return false;
-    }
-}
-
 function validateRegex(regex: string): string | null {
     if (!regex) return null;
     try {
@@ -122,9 +115,9 @@ function validateRegex(regex: string): string | null {
     }
 }
 
-function matchesEntries(msg: Record<string, any>): boolean {
+function findMatch(msg: Record<string, any>): string | undefined {
     const entries = loadEntries();
-    if (entries.length === 0) return false;
+    if (entries.length === 0) return;
 
     const guildId = resolveGuildId(msg);
     const channelId: string = msg.channel_id ?? "";
@@ -132,6 +125,15 @@ function matchesEntries(msg: Record<string, any>): boolean {
     const author = msg.author ?? cached?.author;
     const authorId: string = author?.id ? String(author.id) : "";
     const isBot = Boolean(author?.bot);
+    const texts = [msg.content];
+    if (Array.isArray(msg.embeds)) {
+        for (const embed of msg.embeds) {
+            texts.push(embed?.description, embed?.title);
+            if (Array.isArray(embed?.fields)) {
+                for (const field of embed.fields) texts.push(field?.value, field?.name);
+            }
+        }
+    }
 
     for (const entry of entries) {
         if (!entry.regex) continue;
@@ -152,31 +154,20 @@ function matchesEntries(msg: Record<string, any>): boolean {
             continue;
         }
 
-        const flags = entry.ignoreCase ? "i" : "";
-        if (safeMatchesRegex(msg.content, entry.regex, flags)) return true;
-
-        if (Array.isArray(msg.embeds)) {
-            for (const embed of msg.embeds) {
-                if (!embed) continue;
-                if (safeMatchesRegex(embed.description, entry.regex, flags) || safeMatchesRegex(embed.title, entry.regex, flags)) {
-                    return true;
-                }
-                if (Array.isArray(embed.fields)) {
-                    for (const field of embed.fields) {
-                        if (safeMatchesRegex(field?.value, entry.regex, flags) || safeMatchesRegex(field?.name, entry.regex, flags)) {
-                            return true;
-                        }
-                    }
-                }
-            }
+        try {
+            const regex = new RegExp(entry.regex, entry.ignoreCase ? "i" : "");
+            const match = texts.find(text => typeof text === "string" && regex.test(text));
+            if (match !== undefined) return match;
+        } catch {
+            continue;
         }
     }
-
-    return false;
 }
 
 function processIncomingMessage(data: Record<string, any>) {
-    if (!data || !matchesEntries(data)) return;
+    if (!data) return;
+    const match = findMatch(data);
+    if (match === undefined) return;
     const currentUserId = getSelfId();
     if (currentUserId) {
         if (!Array.isArray(data.mentions)) data.mentions = [];
@@ -191,24 +182,26 @@ function processIncomingMessage(data: Record<string, any>) {
     const authorId = authorObj?.id ? String(authorObj.id) : "";
     if (!currentUserId || authorId !== currentUserId) {
         const author = authorObj?.global_name || authorObj?.username || "Unknown";
-        const content = typeof data.content === "string" ? data.content : (typeof cached?.content === "string" ? cached.content : "");
-        const limit = Math.max(1, Number(settings.store.amountToKeep) || 50);
+        const content = typeof data.content === "string" ? data.content : cached?.content ?? "";
+        const preview = content && match !== content ? `${content}\n${match}` : match;
+        const limit = Math.max(1, Math.floor(Number(settings.store.amountToKeep) || 50));
         const logs = loadLog();
         const msgId = String(data.id ?? Date.now());
         if (!logs.some(l => l.id === msgId)) {
             logs.unshift({
                 id: msgId,
                 author,
-                content,
+                content: preview,
                 channelId: String(data.channel_id ?? ""),
                 guildId: resolveGuildId(data),
-                timestamp: String(data.timestamp ?? new Date().toISOString()),
+                timestamp: String(data.timestamp ?? cached?.timestamp ?? new Date().toISOString()),
             });
+            logs.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
             if (logs.length > limit) logs.length = limit;
             saveLog(logs);
             showNotification({
                 title: `Keyword match from ${author}`,
-                body: content.slice(0, 180) || "(embed match)",
+                body: match.slice(0, 180) || "(embed match)",
             });
         }
     }
@@ -373,10 +366,20 @@ function renderKeywordsUi(): Equicord.UiNode {
         ],
     });
 
+    logPage = Math.min(logPage, Math.max(0, Math.ceil(logs.length / PAGE_SIZE) - 1));
     if (logs.length > 0) {
         children.push({ type: "divider" });
         children.push({ type: "heading", title: `Recent Matches (${logs.length})` });
-        for (const item of logs.slice(0, 10)) {
+        const start = logPage * PAGE_SIZE;
+        if (logs.length > PAGE_SIZE) {
+            children.push({
+                type: "row", gap: 8, children: [
+                    { type: "button", id: "kw-newer", label: "Newer", action: "newer", disabled: !logPage },
+                    { type: "button", id: "kw-older", label: "Older", action: "older", disabled: start + PAGE_SIZE >= logs.length },
+                ],
+            });
+        }
+        for (const item of logs.slice(start, start + PAGE_SIZE)) {
             children.push({
                 type: "card",
                 gap: 4,
@@ -417,7 +420,7 @@ function renderKeywordsUi(): Equicord.UiNode {
                             },
                         ],
                     },
-                    { type: "text", text: item.content.slice(0, 180) || "(embed match)", size: 12, color: "muted" },
+                    { type: "markdown", text: item.content || "(embed match)", size: 12, color: "muted" },
                 ],
             });
         }
@@ -427,7 +430,12 @@ function renderKeywordsUi(): Equicord.UiNode {
 }
 
 function handleAction(action: string, value?: string): void {
+    if (action === "newer" || action === "older") {
+        logPage = Math.max(0, logPage + (action === "older" ? 1 : -1));
+        return;
+    }
     if (action === "clearLog") {
+        logPage = 0;
         saveLog([]);
         return;
     }
@@ -440,8 +448,8 @@ function handleAction(action: string, value?: string): void {
         const id = action.slice("jumpLog:".length);
         const item = loadLog().find(l => l.id === id);
         if (item?.channelId) {
-            const guild = item.guildId || ChannelStore.getChannel(item.channelId)?.guild_id || "@me";
-            openExternal?.(`discord://-/channels/${guild}/${item.channelId}/${item.id}`);
+            const guild = item.guildId || ChannelStore.getChannel(item.channelId)?.guild_id || null;
+            if (!openChannel?.(item.channelId, guild, item.id)) showToast?.("Could not open the matched message.", "danger");
         }
         return;
     }
@@ -503,7 +511,7 @@ const settings = definePluginSettings({
         description: "Amount of messages to keep in the log",
         default: 50,
         onChange(value) {
-            const limit = Math.max(1, Number(value) || 50);
+            const limit = Math.max(1, Math.floor(Number(value) || 50));
             const logs = loadLog();
             if (logs.length > limit) {
                 logs.length = limit;
@@ -537,6 +545,7 @@ definePlugin({
 
     stop() {
         selfId = null;
+        logPage = 0;
         channelGuilds.clear();
         expanded.clear();
     },

@@ -6,6 +6,7 @@
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::mem::transmute;
+use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,8 +20,10 @@ use crate::patches::locate::follow_tail_branches;
 use crate::patches::{clickable_roles, force_owner_crown};
 use crate::plugin_api::message_decorations::append_icon;
 use crate::utils::arguments;
+use crate::utils::flow::{self, Holder, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Callees, Image};
+use crate::utils::ops::{Cond, Op};
 
 const NAME_ARGUMENTS: usize = 6;
 #[cfg(target_arch = "x86_64")]
@@ -32,6 +35,7 @@ const FONT_WEIGHT: f32 = 500.0;
 static NAME_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static DM_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static TOOLTIP: OnceLock<usize> = OnceLock::new();
+static ROLE_TAG: OnceLock<usize> = OnceLock::new();
 
 thread_local! {
     static BUILDING: Cell<Option<Row>> = const { Cell::new(None) };
@@ -82,6 +86,38 @@ fn locate_member(image: &Image) -> Result<Targets, String> {
     Ok(Targets { name, tooltip })
 }
 
+fn role_tag(image: &Image, name: usize) -> Option<usize> {
+    let (start, end) = image.function_bounds(name)?;
+    let mut plain_branch = None;
+    let mut loaded = None;
+    let mut tags = Vec::new();
+    flow::walk::<()>(image, start, end, |insn, state| {
+        if Some(insn.at) == plain_branch
+            && let Op::Load { mem, size: 1, .. } = insn.op
+        {
+            loaded = Some(state.load(mem, 0, 1));
+        }
+        if let Op::Branch(target) = insn.op
+            && let Some(test) = state.test(insn)
+            && !test.and
+            && let Value::Loaded {
+                from: Holder::Argument(2),
+                offset,
+                size,
+            } = test.lhs
+        {
+            match (test.cond, test.rhs, offset, size) {
+                (Cond::Equal, Value::Constant(u64::MAX), 0, 8) => plain_branch = Some(target),
+                (Cond::NotEqual, Value::Constant(2), 8.., 1) if loaded == Some(test.lhs) => tags.push(offset as usize),
+                _ => {}
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    let [tag] = tags[..] else { return None };
+    Some(tag)
+}
+
 fn locate_dm(image: &Image) -> Result<usize, String> {
     let mut found: Vec<usize> = image
         .find(b"dm-name-tip")
@@ -106,6 +142,14 @@ fn shown(row: Row) -> Vec<Decoration> {
         return Vec::new();
     }
     catch_unwind(AssertUnwindSafe(|| for_row(row))).unwrap_or_default()
+}
+
+pub(crate) unsafe fn with_tooltip(item: usize, text: &str) -> usize {
+    let Some(&tooltip) = TOOLTIP.get().filter(|_| !text.is_empty()) else {
+        return item;
+    };
+    let tooltip: extern "C-unwind" fn(usize, *const SharedString, usize, usize, usize) -> usize = transmute(tooltip);
+    tooltip(item, &SharedString::owned(text), 0, 0, 0)
 }
 
 pub(crate) unsafe fn member_item(native: &better_activities::Targets, decoration: &Decoration, scale: f32) -> usize {
@@ -134,18 +178,15 @@ pub(crate) unsafe fn member_item(native: &better_activities::Targets, decoration
             }
         }
         Some(Icon::Picture(url)) => {
-            item = native.push_picture(item, SharedString::owned(url), decoration.size * scale);
+            item = native.push_picture(item, SharedString::owned(url), decoration.size * scale, false);
         }
         None => {}
     }
     if let Some(text) = &decoration.text {
         item = native.push(item, &Child::text(SharedString::owned(text)));
     }
-    if let (Some(text), Some(&tooltip)) = (&decoration.tooltip, TOOLTIP.get()) {
-        // Some rows call a builder that passes these zeros on itself.
-        let tooltip: extern "C-unwind" fn(usize, *const SharedString, usize, usize, usize) -> usize =
-            transmute(tooltip);
-        item = tooltip(item, &SharedString::owned(text), 0, 0, 0);
+    if let Some(text) = &decoration.tooltip {
+        item = with_tooltip(item, text);
     }
     if let Some(click) = &decoration.click {
         clickable_roles::make_decoration_clickable(&mut item, click);
@@ -164,6 +205,12 @@ extern "C-unwind" fn name_detour(
     // SAFETY: set before the entry is patched.
     let original: extern "C-unwind" fn(u64, usize, usize, usize, usize, usize) -> usize =
         unsafe { transmute(NAME_TRAMP.load(Ordering::Acquire)) };
+    let plain = looks != 0
+        && ROLE_TAG.get().is_some_and(|&tag| {
+            let looks = looks as *const u8;
+            // SAFETY: role_tag verifies both reads on the name builder's borrowed third argument.
+            unsafe { looks.cast::<u64>().read_unaligned() == u64::MAX && looks.add(tag).read() == 2 }
+        });
     let element = original(user, name, looks, extra, font, flag);
     let row = BUILDING
         .take()
@@ -171,8 +218,22 @@ extern "C-unwind" fn name_detour(
     let (Some(row), Some(native)) = (row, better_activities::native()) else {
         return element;
     };
+    if element == 0 {
+        return element;
+    }
+    let element = if let Some(color) = crate::patches::custom_user_colors::member_color(user, plain) {
+        // SAFETY: the name builder returns an owned leyline element, as consumed by push_element below.
+        unsafe {
+            native.styled(element, |style| {
+                style.put(style.layout.text_color, 1u32);
+                style.put(style.layout.text_color + 4, color);
+            })
+        }
+    } else {
+        element
+    };
     let decorations = shown(row);
-    if element == 0 || decorations.is_empty() {
+    if decorations.is_empty() {
         return element;
     }
     // SAFETY: the name is an owned element, which the new line takes over and the row gets instead.
@@ -256,7 +317,21 @@ extern "C" fn eq_dm_name_post(out: *mut [u64; 4], channel: u64, app: *mut c_void
         // SAFETY: the line takes over the element, and `out` gets the line instead.
         let mut line = g.push_any(line, unsafe { out.read() });
         for (index, decoration) in decorations.iter().enumerate() {
-            line = g.child(line, dm_item(&g, index, decoration));
+            if !decoration.below_name {
+                line = g.child(line, dm_item(&g, index, decoration));
+            }
+        }
+        if decorations.iter().any(|item| item.below_name) {
+            let column = g.style(g.flex_col(g.flex(g.div())), |style| {
+                style.px::<1>(style.layout.min_size, 0.0);
+                style.put(style.layout.overflow, [2u8; 2]);
+            });
+            line = g.child(column, line);
+            for (index, decoration) in decorations.iter().enumerate() {
+                if decoration.below_name {
+                    line = g.child(line, dm_item(&g, index, decoration));
+                }
+            }
         }
         g.into_any(line, out.cast());
     });
@@ -342,6 +417,9 @@ fn install_member(image: &Image) -> Result<usize, String> {
     let targets = locate_member(image)?;
     arguments::forwards(image, targets.name, NAME_ARGUMENTS).map_err(|refusal| refusal.describe("name builder"))?;
     let _ = TOOLTIP.set(targets.tooltip);
+    if let Some(tag) = role_tag(image, targets.name) {
+        let _ = ROLE_TAG.set(tag);
+    }
     // SAFETY: the name builder takes what the detour passes on and returns its element in a register.
     let hook = unsafe { Hook::install(targets.name, name_detour as *const () as usize, &NAME_TRAMP) }?;
     std::mem::forget(hook);
@@ -395,6 +473,9 @@ mod tests {
             };
             let at = |address: usize| Address(address - image.base);
             let member = super::locate_member(&image).expect(variable);
+            if !image.arm64 {
+                assert!(super::role_tag(&image, member.name).is_some(), "{variable}");
+            }
             let mut pins = Pins::open(&image, "member_list_decorators");
             pins.pin("name", at(member.name));
             pins.pin("tooltip", at(member.tooltip));

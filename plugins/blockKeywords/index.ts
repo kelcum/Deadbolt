@@ -1,6 +1,7 @@
 import { definePluginSettings } from "@api/Settings";
-import { UserStore } from "@api/Stores";
+import { MessageStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { historyFilter } from "@utils/historyFilter";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -9,14 +10,14 @@ const settings = definePluginSettings({
         description: "Comma-separated list of words to block",
         default: "",
         restartNeeded: true,
-        onChange: () => compilePatterns(),
+        onChange: () => history.refresh(),
     },
     useRegex: {
         type: OptionType.BOOLEAN,
         description: "Use each value as a regular expression when checking message content (advanced)",
         default: false,
         restartNeeded: true,
-        onChange: () => compilePatterns(),
+        onChange: () => history.refresh(),
     },
     regexHelper: {
         type: OptionType.COMPONENT,
@@ -32,7 +33,7 @@ const settings = definePluginSettings({
         description: "Whether to use a case sensitive search or not",
         default: false,
         restartNeeded: true,
-        onChange: () => compilePatterns(),
+        onChange: () => history.refresh(),
     },
     ignoreBlockedMessages: {
         type: OptionType.BOOLEAN,
@@ -180,6 +181,12 @@ function handleMessageEvent(data: Record<string, any>) {
     if (containsBlockedKeywords(data)) return false;
 }
 
+const history = historyFilter(
+    "__equicordKeywordHidden",
+    message => handleMessageEvent(message) === false,
+    () => !settings.store.ignoreBlockedMessages,
+);
+
 definePlugin({
     name: "BlockKeywords",
     description: "Blocks messages containing specific user-defined keywords, as if the user sending them was blocked.",
@@ -191,9 +198,11 @@ definePlugin({
         const me = UserStore.getCurrentUser();
         selfId = typeof me?.id === "string" ? me.id : null;
         compilePatterns();
+        history.start();
     },
 
     stop() {
+        history.stop();
         blockedKeywords = [];
         compiledSignature = "";
         selfId = null;
@@ -201,17 +210,36 @@ definePlugin({
     },
 
     gateway: {
-        READY(data: { user?: { id?: string; }; }) {
-            if (typeof data?.user?.id === "string") selfId = data.user.id;
+        ...history.events,
+        MESSAGE_CREATE(message: Record<string, any>) {
+            if (!settings.store.ignoreBlockedMessages && message.channel_id) history.apply(message.channel_id, message);
         },
+        MESSAGE_UPDATE(message: Record<string, any>) {
+            if (!message.id || !message.channel_id || message.__equicordKeywordCollapsed !== undefined) return;
+            if (typeof message.content !== "string" && !message.embeds && !message.message_snapshots) return;
+            const cached = MessageStore.getMessage(message.channel_id, message.id);
+            history.apply(message.channel_id, { ...cached, ...message });
+        },
+        READY(data: { user?: { id?: string; }; }) {
+            history.clear();
+            selfId = data?.user?.id ?? null;
+            history.scan();
+        },
+    },
+
+    renderMessageAccessory({ message }) {
+        if (handleMessageEvent(message) !== false) return;
+        return settings.store.ignoreBlockedMessages
+            ? { type: "hide_message" }
+            : { type: "content_warning", onClick: true };
     },
 
     gatewayBefore: {
         MESSAGE_CREATE(data: Record<string, any>) {
-            return handleMessageEvent(data);
+            if (settings.store.ignoreBlockedMessages) return handleMessageEvent(data);
         },
         MESSAGE_UPDATE(data: Record<string, any>) {
-            return handleMessageEvent(data);
+            if (settings.store.ignoreBlockedMessages) return handleMessageEvent(data);
         },
     },
 });

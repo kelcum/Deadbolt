@@ -1,4 +1,5 @@
 import { addChatBarButton } from "@api/ChatButtons";
+import { addMessageAccessory, removeMessageAccessory } from "@api/MessageAccessories";
 import { updateMessage } from "@api/MessageUpdater";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
@@ -21,7 +22,7 @@ const settings = definePluginSettings({
     savedPasswords: {
         type: OptionType.STRING,
         default: "password, Password",
-        description: "Saved Passwords (Seperated with a , )",
+        description: "Saved passwords, separated by commas",
     },
 });
 
@@ -203,7 +204,7 @@ definePlugin({
     messagePopoverButton: {
         icon: "icons/LockUnlocked.svg",
         render(message) {
-            if (message.author && !STEGO_RE.test(typeof message.content === "string" ? message.content : "")) return null;
+            if (typeof message.content !== "string" || !STEGO_RE.test(message.content)) return null;
             return {
                 label: "Decrypt Message",
                 icon: "icons/LockUnlocked.svg",
@@ -251,6 +252,15 @@ definePlugin({
     },
 
     start() {
+        addMessageAccessory("InvisibleChat", ({ message }) => {
+            if (typeof message.content !== "string" || !STEGO_RE.test(message.content)) return null;
+            return {
+                type: "row", align: "center", gap: 4, children: [
+                    { type: "icon", icon: "icons/Lock.svg", size: 14 },
+                    { type: "text", text: "Hidden message", size: 12, color: "muted" },
+                ],
+            };
+        });
         cleanups.push(
             addChatBarButton("invisible-chat", {
                 chat: "main",
@@ -264,6 +274,7 @@ definePlugin({
     },
 
     stop() {
+        removeMessageAccessory("InvisibleChat");
         for (const off of cleanups.splice(0)) off();
     },
 

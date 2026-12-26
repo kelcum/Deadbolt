@@ -19,10 +19,17 @@ use crate::utils::flow::{self, Value};
 use crate::utils::image::{Chosen, Image, Survivors, choose};
 use crate::utils::ops::{Mem, Op, Reg};
 
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+pub(crate) mod leyline;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+pub(crate) mod tabs;
+
 static POPOUT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static MODAL_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static CARD_USER: AtomicUsize = AtomicUsize::new(0);
 static MEMBER_SINCE_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+static MODAL_DATES: AtomicBool = AtomicBool::new(false);
 static ROLES_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static SCOPE_USER: AtomicU64 = AtomicU64::new(0);
 static SCOPE_APP: AtomicUsize = AtomicUsize::new(0);
@@ -55,25 +62,87 @@ const SYSV_ABOUT_ARGUMENTS: usize = 8;
 const MAX_PROFILES: usize = 128;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(250);
 
-struct Factory {
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Section,
+    Collection,
+    Tab,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key {
     owner: String,
     id: String,
+    kind: Kind,
+}
+
+struct Factory {
+    key: Key,
     priority: f64,
-    collection: bool,
+    modal: bool,
+    label: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum View {
+    Card(bool),
+    Modal,
+    Tabs,
+}
+
+#[cfg_attr(
+    not(all(target_arch = "x86_64", any(windows, target_os = "linux"))),
+    allow(dead_code)
+)]
+struct Tab {
+    key: Key,
+    label: String,
+    node: Json,
+}
+
+#[derive(Default)]
+struct Resolved {
+    sections: Vec<(String, String, Json, bool)>,
+    tabs: Vec<Tab>,
+    selected: Option<usize>,
+}
+
+#[derive(PartialEq)]
+struct Rendered {
+    label: Option<String>,
+    node: Json,
 }
 
 struct Profile {
     has_activity: bool,
     request: u64,
     requested_at: Instant,
-    pending: HashMap<(bool, String), u64>,
-    nodes: HashMap<(bool, String), Json>,
+    pending: HashMap<Key, u64>,
+    nodes: HashMap<Key, Rendered>,
+    selected: Option<Key>,
 }
 
 struct Registry {
     factories: Vec<Factory>,
-    profiles: HashMap<(u64, bool), Profile>,
+    profiles: HashMap<(u64, View), Profile>,
     next_request: u64,
+}
+
+impl Registry {
+    fn invalidate(&mut self, matches: impl Fn(&Key) -> bool) {
+        self.profiles.retain(|&(_, view), profile| {
+            if view != View::Tabs {
+                return false;
+            }
+            profile.nodes.retain(|key, _| !matches(key));
+            profile.pending.retain(|key, _| !matches(key));
+            if profile.selected.as_ref().is_some_and(&matches) {
+                profile.selected = None;
+            }
+            profile.requested_at = Instant::now() - REFRESH_INTERVAL;
+            !profile.nodes.is_empty() || !profile.pending.is_empty()
+        });
+    }
 }
 
 static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| {
@@ -84,65 +153,117 @@ static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| {
     })
 });
 
-pub fn register(owner: &str, id: &str, priority: f64, collection: bool) {
+pub fn register(owner: &str, id: &str, priority: f64, kind: Kind, modal: bool, label: &str) {
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
     let factory = Factory {
-        owner: owner.to_owned(),
-        id: id.to_owned(),
+        key: Key {
+            owner: owner.to_owned(),
+            id: id.to_owned(),
+            kind,
+        },
         priority,
-        collection,
+        modal,
+        label: label.to_owned(),
     };
-    if let Some(existing) = registry
-        .factories
-        .iter_mut()
-        .find(|factory| factory.id == id && factory.collection == collection)
-    {
+    registry.invalidate(|key| key == &factory.key);
+    if let Some(existing) = registry.factories.iter_mut().find(|entry| entry.key == factory.key) {
         *existing = factory;
     } else {
         registry.factories.push(factory);
     }
-    registry.profiles.clear();
     drop(registry);
     gpui::redraw_workspace();
 }
 
-pub fn remove(id: &str, collection: bool) -> bool {
-    remove_where(|factory| factory.id == id && factory.collection == collection)
+pub fn remove(owner: &str, id: &str, kind: Kind) -> bool {
+    remove_where(|key| key.owner == owner && key.id == id && key.kind == kind)
 }
 
 pub fn clear_owner(owner: &str) {
-    remove_where(|factory| factory.owner == owner);
+    remove_where(|key| key.owner == owner);
 }
 
-fn remove_where(matches: impl Fn(&Factory) -> bool) -> bool {
+fn remove_where(matches: impl Fn(&Key) -> bool) -> bool {
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
     let before = registry.factories.len();
-    registry.factories.retain(|factory| !matches(factory));
+    registry.factories.retain(|factory| !matches(&factory.key));
     if registry.factories.len() == before {
         return false;
     }
-    registry.profiles.clear();
+    registry.invalidate(matches);
     drop(registry);
     gpui::redraw_workspace();
     true
 }
 
+pub fn kind(payload: &Json) -> Kind {
+    if payload["isTab"] == true {
+        Kind::Tab
+    } else if payload["isCollection"] == true {
+        Kind::Collection
+    } else {
+        Kind::Section
+    }
+}
+
+fn render_request(payload: &Json) -> Option<(u64, u64, &str)> {
+    Some((
+        payload["userId"].as_str()?.parse().ok()?,
+        payload["request"].as_str()?.parse().ok()?,
+        payload["id"].as_str()?,
+    ))
+}
+
+pub fn tab_selected(owner: &str, payload: &Json) -> bool {
+    let Some((user, request, id)) = render_request(payload) else {
+        return false;
+    };
+    let registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(profile) = registry.profiles.get(&(user, View::Tabs)) else {
+        return false;
+    };
+    profile
+        .selected
+        .as_ref()
+        .is_some_and(|key| key.owner == owner && key.id == id && profile.pending.get(key) == Some(&request))
+}
+
+fn share_tab_scroll(node: &mut Json) {
+    let Some(fields) = node.as_object_mut() else { return };
+    if fields.get("type").and_then(Json::as_str) == Some("scroll") {
+        fields.insert("type".into(), json!("stack"));
+        fields.entry("gap").or_insert(json!(4));
+        for key in ["id", "height", "maxHeight", "reservedHeight"] {
+            fields.remove(key);
+        }
+    }
+    if let Some(children) = fields.get_mut("children").and_then(Json::as_array_mut) {
+        for child in children {
+            share_tab_scroll(child);
+        }
+    }
+}
+
 pub fn accept(owner: &str, payload: &Json) -> bool {
-    let field = |key: &str| payload[key].as_str()?.parse::<u64>().ok();
-    let (Some(user), Some(request), Some(id)) = (field("userId"), field("request"), payload["id"].as_str()) else {
+    let Some((user, request, id)) = render_request(payload) else {
         return false;
     };
     let side_bar = payload["isSideBar"].as_bool() == Some(true);
-    let key = (payload["isCollection"].as_bool() == Some(true), id.to_owned());
+    let modal = payload["isModal"].as_bool() == Some(true);
+    let key = Key {
+        owner: owner.to_owned(),
+        id: id.to_owned(),
+        kind: kind(payload),
+    };
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
-    if !registry
-        .factories
-        .iter()
-        .any(|factory| factory.owner == owner && factory.collection == key.0 && factory.id == id)
-    {
-        return false;
-    }
-    let Some(profile) = registry.profiles.get_mut(&(user, side_bar)) else {
+    let view = if !modal {
+        View::Card(side_bar)
+    } else if key.kind == Kind::Tab {
+        View::Tabs
+    } else {
+        View::Modal
+    };
+    let Some(profile) = registry.profiles.get_mut(&(user, view)) else {
         return false;
     };
     if profile.pending.get(&key) != Some(&request) {
@@ -151,8 +272,22 @@ pub fn accept(owner: &str, payload: &Json) -> bool {
     profile.pending.remove(&key);
     let node = &payload["node"];
     let changed = if node.is_object() {
-        profile.nodes.insert(key, node.clone()).as_ref() != Some(node)
+        let mut rendered = Rendered {
+            label: payload["label"].as_str().map(str::to_owned),
+            node: node.clone(),
+        };
+        if view == View::Tabs {
+            share_tab_scroll(&mut rendered.node);
+        }
+        if profile.nodes.get(&key) == Some(&rendered) {
+            return true;
+        }
+        profile.nodes.insert(key, rendered);
+        true
     } else {
+        if profile.selected.as_ref() == Some(&key) {
+            profile.selected = None;
+        }
         profile.nodes.remove(&key).is_some()
     };
     drop(registry);
@@ -162,36 +297,68 @@ pub fn accept(owner: &str, payload: &Json) -> bool {
     true
 }
 
-fn resolve(user: u64, side_bar: bool) -> Vec<(String, String, Json, bool)> {
+fn resolve(user: u64, view: View) -> Resolved {
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
     if registry.factories.is_empty() || !crate::plugin_api::extensions::is_snowflake(user) {
-        return Vec::new();
+        return Resolved::default();
     }
-    let key = (user, side_bar);
+    let key = (user, view);
     let profile = registry.profiles.get(&key);
-    let mut factories: Vec<_> = registry.factories.iter().collect();
-    factories.sort_by(|a, b| a.collection.cmp(&b.collection).then(b.priority.total_cmp(&a.priority)));
-    let sections = factories
-        .into_iter()
-        .filter_map(|factory| {
-            let node = profile?.nodes.get(&(factory.collection, factory.id.clone()))?.clone();
-            Some((factory.owner.clone(), factory.id.clone(), node, factory.collection))
-        })
-        .collect();
-    if profile.is_some_and(|profile| profile.requested_at.elapsed() < REFRESH_INTERVAL) {
-        return sections;
-    }
-
-    let factories: Vec<_> = registry
+    let mut factories: Vec<_> = registry
         .factories
         .iter()
-        .filter(|factory| {
-            profile.is_none_or(|profile| !profile.pending.contains_key(&(factory.collection, factory.id.clone())))
+        .filter(|factory| match view {
+            View::Tabs => factory.key.kind == Kind::Tab,
+            View::Modal => factory.modal && factory.key.kind != Kind::Tab,
+            View::Card(_) => factory.key.kind != Kind::Tab,
         })
-        .map(|factory| (factory.owner.clone(), factory.id.clone(), factory.collection))
+        .collect();
+    factories.sort_by(|a, b| {
+        (a.key.kind == Kind::Collection)
+            .cmp(&(b.key.kind == Kind::Collection))
+            .then(b.priority.total_cmp(&a.priority))
+    });
+    let mut result = Resolved::default();
+    if let Some(profile) = profile {
+        for factory in &factories {
+            let key = &factory.key;
+            let Some(Rendered { label, node }) = profile.nodes.get(key) else {
+                continue;
+            };
+            if key.kind == Kind::Tab {
+                if profile.selected.as_ref() == Some(key) {
+                    result.selected = Some(result.tabs.len());
+                }
+                result.tabs.push(Tab {
+                    key: key.clone(),
+                    label: label.as_ref().unwrap_or(&factory.label).clone(),
+                    node: node.clone(),
+                });
+            } else {
+                result.sections.push((
+                    key.owner.clone(),
+                    key.id.clone(),
+                    node.clone(),
+                    key.kind == Kind::Collection,
+                ));
+            }
+        }
+        if profile.requested_at.elapsed() < REFRESH_INTERVAL {
+            return result;
+        }
+    }
+    let factories: Vec<_> = factories
+        .into_iter()
+        .filter(|factory| profile.is_none_or(|profile| !profile.pending.contains_key(&factory.key)))
+        .map(|factory| {
+            (
+                factory.key.clone(),
+                profile.and_then(|p| p.selected.as_ref()) == Some(&factory.key),
+            )
+        })
         .collect();
     if factories.is_empty() {
-        return sections;
+        return result;
     }
 
     let needs_profile = profile.is_none();
@@ -214,29 +381,91 @@ fn resolve(user: u64, side_bar: bool) -> Vec<(String, String, Json, bool)> {
         requested_at: now,
         pending: HashMap::new(),
         nodes: HashMap::new(),
+        selected: None,
     });
     profile.request = request;
     profile.requested_at = now;
-    profile.pending.extend(
-        factories
-            .iter()
-            .map(|(_, id, collection)| ((*collection, id.clone()), request)),
-    );
+    profile
+        .pending
+        .extend(factories.iter().map(|(key, _)| (key.clone(), request)));
     drop(registry);
+    dispatch_render(user, view, request, factories);
+    result
+}
+
+pub(crate) fn dispatch_tab_action(
+    owner: &str,
+    token: &str,
+    action: &str,
+    value: Option<&str>,
+    pointer: Option<[f32; 2]>,
+) {
+    let Ok((user, id)) = serde_json::from_str::<(u64, String)>(token) else {
+        return;
+    };
+    let mut payload = json!({
+        "slot": "profile_tab", "owner": owner, "id": id, "action": action, "userId": user.to_string(),
+    });
+    if let Some(value) = value {
+        payload["value"] = Json::String(value.to_owned());
+    }
+    if let Some([x, y]) = pointer {
+        payload["pointer"] = json!({"clientX": x, "clientY": y});
+    }
+    refresh_tab(user, owner, &id, Some(payload));
+}
+
+pub(crate) fn refresh_tab(user: u64, owner: &str, id: &str, click: Option<Json>) {
+    let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
+    let request = registry.next_request;
+    let Some(profile) = registry.profiles.get_mut(&(user, View::Tabs)) else {
+        return;
+    };
+    let Some(key) = profile
+        .selected
+        .as_ref()
+        .filter(|key| key.owner == owner && key.id == id)
+        .cloned()
+    else {
+        return;
+    };
+    profile.pending.insert(key.clone(), request);
+    registry.next_request += 1;
+    drop(registry);
+    if let Some(payload) = click {
+        crate::bridge::dispatch_event("equicord:extension-action", payload.clone());
+        crate::bridge::dispatch_event("equicord:extension-click", payload);
+    }
+    dispatch_render(user, View::Tabs, request, vec![(key, true)]);
+}
+
+fn dispatch_render(user: u64, view: View, request: u64, factories: Vec<(Key, bool)>) {
+    let factories: Vec<_> = factories
+        .into_iter()
+        .map(|(key, selected)| {
+            (
+                key.owner,
+                key.id,
+                key.kind == Kind::Collection,
+                key.kind == Kind::Tab,
+                selected,
+            )
+        })
+        .collect();
 
     let event = json!({
         "userId": user.to_string(),
-        "isSideBar": side_bar,
+        "isSideBar": view == View::Card(true),
+        "isModal": !matches!(view, View::Card(_)),
         "request": request.to_string(),
         "factories": factories,
     });
     if !crate::bridge::try_dispatch_event("equicord:render-profile-sections", event) {
         let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(profile) = registry.profiles.get_mut(&key) {
+        if let Some(profile) = registry.profiles.get_mut(&(user, view)) {
             profile.pending.retain(|_, pending| *pending != request);
         }
     }
-    sections
 }
 
 fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
@@ -387,6 +616,7 @@ pub fn locate_profile_bodies(image: &Image) -> Result<ProfileBodies, String> {
 pub struct MemberSince {
     pub modal: usize,
     pub dates: usize,
+    pub modal_app: bool,
 }
 
 pub fn locate_member_since(image: &Image, card_body: usize) -> Result<MemberSince, String> {
@@ -416,7 +646,30 @@ pub fn locate_member_since(image: &Image, card_body: usize) -> Result<MemberSinc
             Err(refusal) => return Err(refusal.describe(what)),
         }
     }
-    Ok(MemberSince { modal, dates })
+    let sites = image.callers(dates);
+    let modal_app = !image.arm64
+        && sites.len() == 2
+        && image.function_bounds(modal).is_some_and(|(start, end)| {
+            flow::walk(image, start, end, |insn, state| {
+                if sites.contains(&insn.at) {
+                    return ControlFlow::Break(
+                        state.argument(5)
+                            == Value::Loaded {
+                                from: flow::Holder::Argument(7),
+                                offset: 0,
+                                size: 8,
+                            },
+                    );
+                }
+                ControlFlow::Continue(())
+            })
+            .unwrap_or(false)
+        });
+    Ok(MemberSince {
+        modal,
+        dates,
+        modal_app,
+    })
 }
 
 fn on_profile_section_click(arg: &'static str) {
@@ -732,6 +985,7 @@ extern "C-unwind" fn append_role_control(mut list: usize, add_role: usize) -> us
             "userId": user_id, "guildId": guild,
         });
         let button = Decoration {
+            below_name: false,
             icon: Some(Icon::Native(icon.to_owned())),
             text: None,
             tooltip: Some(short_label(entry, 32)),
@@ -791,11 +1045,51 @@ enum Placement {
     Collections,
     BeforeContent,
     All,
+    Activity,
+    Modal,
+}
+
+#[cfg(any(test, all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
+pub(crate) fn reset_tabs(user: u64) {
+    let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
+    registry.profiles.remove(&(user, View::Tabs));
+}
+
+#[cfg(any(test, all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
+pub(crate) fn select_tab(user: u64, tab: Option<(&str, &str)>) {
+    let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
+    let request = registry.next_request;
+    let Some(profile) = registry.profiles.get_mut(&(user, View::Tabs)) else {
+        return;
+    };
+    let key = tab.map(|(owner, id)| Key {
+        owner: owner.to_owned(),
+        id: id.to_owned(),
+        kind: Kind::Tab,
+    });
+    if key.as_ref().is_some_and(|key| !profile.nodes.contains_key(key)) || profile.selected == key {
+        return;
+    }
+    let mut changed = Vec::with_capacity(2);
+    if let Some(previous) = profile.selected.take() {
+        profile.pending.insert(previous.clone(), request);
+        changed.push((previous, false));
+    }
+    if let Some(key) = key {
+        profile.selected = Some(key.clone());
+        profile.pending.insert(key.clone(), request);
+        changed.push((key, true));
+    }
+    registry.next_request += 1;
+    drop(registry);
+    dispatch_render(user, View::Tabs, request, changed);
+    gpui::redraw_workspace();
 }
 
 fn profile_sections_div(g: &Gpui, user_id: u64, side_bar: bool, placement: Placement) -> Option<Div> {
     let collections = matches!(placement, Placement::Collections | Placement::BeforeContent);
-    let card = if collections {
+    let modal = placement == Placement::Modal;
+    let mut card = if collections || modal {
         None
     } else {
         build_profile_sections_div(g, &visible_profile_sections())
@@ -803,7 +1097,26 @@ fn profile_sections_div(g: &Gpui, user_id: u64, side_bar: bool, placement: Place
     if placement == Placement::Card {
         return card;
     }
-    let mut sections = std::panic::catch_unwind(|| resolve(user_id, side_bar)).unwrap_or_default();
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let native_activity = ACTIVITY_CARD.load(Ordering::Acquire) != 0;
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    let native_activity = false;
+    if !collections
+        && !modal
+        && !native_activity
+        && let Some(activities) = crate::patches::better_activities::profile(g, user_id, side_bar, None, || {
+            light_profile(user_id, crate::plugin_api::extensions::live_context().guild_id)
+        })
+    {
+        card = Some(match card {
+            Some(other) => g.child(activities, other),
+            None => activities,
+        });
+    }
+    let view = if modal { View::Modal } else { View::Card(side_bar) };
+    let mut sections = std::panic::catch_unwind(|| resolve(user_id, view))
+        .unwrap_or_default()
+        .sections;
     #[cfg(all(windows, target_arch = "x86_64"))]
     if BANNER.load(Ordering::Acquire) != 0 {
         sections.retain(|(owner, _, _, collection)| owner != "Timezones" || *collection);
@@ -870,7 +1183,7 @@ extern "C" fn eq_profile_popout_post(out: *mut [u64; 4], user_id: u64) {
         eq_profile_any_post(out, user_id, side_bar, placement);
     }
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(profile) = registry.profiles.get_mut(&(user_id, side_bar))
+    if let Some(profile) = registry.profiles.get_mut(&(user_id, View::Card(side_bar)))
         && profile.has_activity != activity
     {
         profile.has_activity = activity;
@@ -906,7 +1219,7 @@ fn had_activity(user: u64, side_bar: bool) -> bool {
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .profiles
-        .get(&(user, side_bar))
+        .get(&(user, View::Card(side_bar)))
         .is_some_and(|profile| profile.has_activity)
 }
 
@@ -1041,9 +1354,17 @@ extern "C-unwind" fn banner(out: *mut u8, card: usize, a: usize, b: usize, cx: u
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .profiles
-        .get(&(user, side_bar))
-        .and_then(|profile| profile.nodes.get(&(false, "timezones-profile".to_owned())))
-        .and_then(|node| Some((node["text"].as_str()?.to_owned(), node["tooltip"].as_str()?.to_owned())));
+        .get(&(user, View::Card(side_bar)))
+        .and_then(|profile| {
+            profile.nodes.get(&Key {
+                owner: "Timezones".to_owned(),
+                id: "timezones-profile".to_owned(),
+                kind: Kind::Section,
+            })
+        })
+        .and_then(|Rendered { node, .. }| {
+            Some((node["text"].as_str()?.to_owned(), node["tooltip"].as_str()?.to_owned()))
+        });
     let Some((text, tooltip)) = label else {
         return result;
     };
@@ -1075,7 +1396,7 @@ extern "C-unwind" fn banner(out: *mut u8, card: usize, a: usize, b: usize, cx: u
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn activity_call(image: &Image, body: usize) -> Result<(usize, usize, bool), String> {
+fn activity_call(image: &Image, body: usize) -> Result<(usize, usize, bool, usize), String> {
     let (_, end) = image.function_bounds(body).ok_or("profile body has no bounds")?;
     let cards = functions_referencing(image, b"activity-spotify-track");
     let calls: Vec<_> = image
@@ -1086,18 +1407,26 @@ fn activity_call(image: &Image, body: usize) -> Result<(usize, usize, bool), Str
     let [(site, target)] = calls[..] else {
         return Err(format!("expected one profile activity call, found {}", calls.len()));
     };
-    crate::utils::arguments::forwards(image, target, 19)
-        .or_else(|_| crate::utils::arguments::forwards(image, target, 20))
-        .map_err(|err| err.describe("profile activity"))?;
     use crate::components::theme_engine::ManaTheme;
-    let props = flow::walk_with_output(image, body, end, |insn, state| {
-        if let Op::Call(crate::utils::ops::Target::Direct(callee)) = insn.op
-            && callee == target
-        {
-            return ControlFlow::Break(state.argument(5));
+    let (props, arguments) = flow::walk_with_output(image, body, end, |insn, state| {
+        if insn.at == site {
+            let app = Value::Loaded {
+                from: crate::utils::flow::Holder::Argument(3),
+                offset: 0,
+                size: 8,
+            };
+            let count = match (state.argument(17) == app, state.argument(18) == app) {
+                (true, false) => 18,
+                (false, true) => 19,
+                _ => return ControlFlow::Break(None),
+            };
+            return ControlFlow::Break(Some((state.argument(5), count)));
         }
         ControlFlow::Continue(())
-    });
+    })
+    .flatten()
+    .ok_or("profile activity has no unique app argument")?;
+    crate::utils::arguments::forwards(image, target, arguments).map_err(|err| err.describe("profile activity"))?;
     let mut fields = BTreeSet::new();
     if let Some((_, end)) = image.function_bounds(target) {
         flow::walk_with_output::<()>(image, target, end, |insn, state| {
@@ -1113,63 +1442,39 @@ fn activity_call(image: &Image, body: usize) -> Result<(usize, usize, bool), Str
             ControlFlow::Continue(())
         });
     }
-    let palette = props == Some(Value::Argument(1))
+    let palette = props == Value::Argument(1)
         && fields.contains(&std::mem::offset_of!(ManaTheme, palette_tag))
         && fields.contains(&std::mem::offset_of!(ManaTheme, palette_ptr));
-    Ok((site, target, palette))
+    Ok((site, target, palette, arguments))
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-#[allow(clippy::too_many_arguments)]
-extern "C-unwind" fn activity_card(
-    out: *mut [u64; 4],
-    a: usize,
-    b: usize,
-    c: u8,
-    d: u8,
-    e: usize,
-    f: u8,
-    h: usize,
-    i: usize,
-    j: usize,
-    k: u8,
-    l: usize,
-    m: usize,
-    n: usize,
-    o: usize,
-    p: usize,
-    q: usize,
-    r: usize,
-    s: usize,
-    t: usize,
-) -> *mut [u64; 4] {
-    // SAFETY: the relay saves the checked Win64 target before replacing the profile's call, which passes 19 or 20 arguments.
-    let original: extern "C-unwind" fn(
-        *mut [u64; 4],
-        usize,
-        usize,
-        u8,
-        u8,
-        usize,
-        u8,
-        usize,
-        usize,
-        usize,
-        u8,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-    ) -> *mut [u64; 4] = unsafe { core::mem::transmute(ACTIVITY_CARD.load(Ordering::Acquire)) };
-    let result = original(out, a, b, c, d, e, f, h, i, j, k, l, m, n, o, p, q, r, s, t);
+macro_rules! activity_card {
+    ($name:ident, $($arg:ident: $ty:ty),+) => {
+        extern "C-unwind" fn $name(out: *mut [u64; 4], $($arg: $ty),+) -> *mut [u64; 4] {
+            // SAFETY: the app slot and the target's stack reads agree on this signature.
+            let original: extern "C-unwind" fn(*mut [u64; 4], $($ty),+) -> *mut [u64; 4] =
+                unsafe { core::mem::transmute(ACTIVITY_CARD.load(Ordering::Acquire)) };
+            let result = original(out, $($arg),+);
+            after_activity(out);
+            result
+        }
+    };
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+activity_card!(activity_card_18, a: usize, b: usize, c: u8, d: u8, e: usize, f: u8, h: usize,
+    i: usize, j: usize, k: u8, l: usize, m: usize, n: usize, o: usize, p: usize, q: usize, app: usize);
+#[cfg(all(windows, target_arch = "x86_64"))]
+activity_card!(activity_card_19, a: usize, b: usize, c: u8, d: u8, e: usize, f: u8, h: usize,
+    i: usize, j: usize, k: u8, l: usize, m: usize, n: usize, o: usize, p: usize, q: usize, r: usize, app: usize);
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn after_activity(out: *mut [u64; 4]) {
     let user = SCOPE_USER.load(Ordering::Relaxed);
     if user != 0 && !ACTIVITY_SHOWN.swap(true, Ordering::Relaxed) {
         let side_bar = SCOPE_SIDE_BAR.load(Ordering::Relaxed);
+        eq_profile_any_post(out, user, side_bar, Placement::Activity);
         if !BEFORE_ROLES.load(Ordering::Relaxed)
             && (!MEMBER_SINCE_SHOWN.load(Ordering::Relaxed) || had_activity(user, side_bar))
         {
@@ -1177,7 +1482,6 @@ extern "C-unwind" fn activity_card(
             eq_profile_any_post(out, user, side_bar, collection_placement(&presence["activities"]));
         }
     }
-    result
 }
 
 #[cfg(any(all(windows, target_arch = "x86_64"), test))]
@@ -1193,6 +1497,10 @@ fn collection_placement(activities: &Json) -> Placement {
 }
 
 extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64, side_bar: bool, placement: Placement) -> bool {
+    append_sections(out, user_id, side_bar, placement, SCOPE_APP.load(Ordering::Relaxed))
+}
+
+fn append_sections(out: *mut [u64; 4], user_id: u64, side_bar: bool, placement: Placement, app: usize) -> bool {
     if crate::plugin_api::extensions::is_snowflake(user_id) {
         crate::plugin_api::extensions::record_profile_user(user_id);
     }
@@ -1205,7 +1513,18 @@ extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64, side_bar: bo
         return false;
     }
     let g = Gpui;
-    let app = SCOPE_APP.load(Ordering::Relaxed) as *mut core::ffi::c_void;
+    let app = app as *mut core::ffi::c_void;
+    if placement == Placement::Activity {
+        let Some(card) = gpui::render_with_app(app, || {
+            crate::patches::better_activities::profile(&g, user_id, side_bar, Some(orig), || {
+                light_profile(user_id, crate::plugin_api::extensions::live_context().guild_id)
+            })
+        }) else {
+            return false;
+        };
+        g.into_any(card, out.cast());
+        return true;
+    }
     let Some(section) = gpui::render_with_app(app, || profile_sections_div(&g, user_id, side_bar, placement)) else {
         return false;
     };
@@ -1456,6 +1775,14 @@ extern "C-unwind" fn member_since_detour(out: *mut u8, a: usize, b: usize, c: us
     // SAFETY: set before the entry is patched.
     let original: Dates = unsafe { core::mem::transmute(MEMBER_SINCE_TRAMP.load(Ordering::Acquire)) };
     let result = original(out, a, b, c, d, e);
+    #[cfg(any(windows, target_os = "linux"))]
+    if SCOPE_USER.load(Ordering::Relaxed) == 0 && MODAL_DATES.load(Ordering::Acquire) && e >= 0x10000 {
+        let user = super::nickname_icons::RENDERING_USER.get();
+        if super::extensions::is_snowflake(user) {
+            append_sections(out.cast(), user, false, Placement::Modal, e);
+        }
+        return result;
+    }
     eq_member_since_post(out.cast());
     result
 }
@@ -1507,6 +1834,8 @@ pub fn install(image: &Image) -> String {
     if let Some(fields) = theme_fields(image, bodies.popout_any) {
         let _ = THEME_FIELDS.set(fields);
     }
+    #[cfg(windows)]
+    let activity = activity_call(image, bodies.popout_any);
     // SAFETY: every target starts a builder found by its strings, returns its element in the sret it takes
     // first, and its detour forwards every argument the check counted.
     let mut targets = vec![(bodies.popout_any, popout_detour as *const () as usize, &POPOUT_TRAMP)];
@@ -1517,6 +1846,8 @@ pub fn install(image: &Image) -> String {
     );
     let member_since = locate_member_since(image, bodies.popout_any);
     if let Ok(found) = member_since {
+        #[cfg(any(windows, target_os = "linux"))]
+        MODAL_DATES.store(found.modal_app, Ordering::Release);
         targets.push((
             found.dates,
             member_since_detour as *const () as usize,
@@ -1554,18 +1885,17 @@ pub fn install(image: &Image) -> String {
                 crate::log(&format!("profile_sections: {err}"));
             }
             #[cfg(windows)]
-            if let Err(err) = activity_call(image, bodies.popout_any).and_then(|(site, target, palette)| {
+            if let Err(err) = activity.and_then(|(site, target, palette, arguments)| {
+                let detour = if arguments == 18 {
+                    activity_card_18 as *const ()
+                } else {
+                    activity_card_19 as *const ()
+                };
                 PROFILE_PALETTE.store(palette, Ordering::Relaxed);
-                crate::utils::hook::replace_direct_call(
-                    image,
-                    site,
-                    target,
-                    activity_card as *const () as usize,
-                    || {
-                        ACTIVITY_CARD.store(target, Ordering::Release);
-                        Ok(())
-                    },
-                )
+                crate::utils::hook::replace_direct_call(image, site, target, detour as usize, || {
+                    ACTIVITY_CARD.store(target, Ordering::Release);
+                    Ok(())
+                })
             }) {
                 crate::log(&format!("profile_sections: {err}"));
             }
@@ -1589,15 +1919,44 @@ pub fn install(image: &Image) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "quickjs"))]
 pub(crate) fn test_age_sections(user: u64, side_bar: bool, age: Duration) {
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
-    registry.profiles.get_mut(&(user, side_bar)).unwrap().requested_at -= age;
+    registry
+        .profiles
+        .get_mut(&(user, View::Card(side_bar)))
+        .unwrap()
+        .requested_at -= age;
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "quickjs"))]
 pub(crate) fn test_sections(user: u64, side_bar: bool) -> Vec<(String, String, Json, bool)> {
-    resolve(user, side_bar)
+    resolve(user, View::Card(side_bar)).sections
+}
+
+#[cfg(all(test, feature = "quickjs"))]
+pub(crate) fn test_modal_sections(user: u64) -> Vec<(String, String, Json, bool)> {
+    resolve(user, View::Modal).sections
+}
+
+#[cfg(all(test, feature = "quickjs"))]
+pub(crate) fn test_age_tabs(user: u64) {
+    REGISTRY
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .profiles
+        .get_mut(&(user, View::Tabs))
+        .unwrap()
+        .requested_at -= REFRESH_INTERVAL;
+}
+
+#[cfg(all(test, feature = "quickjs"))]
+pub(crate) fn test_tabs(user: u64) -> (Vec<(String, Json)>, Option<usize>) {
+    let result = resolve(user, View::Tabs);
+    (
+        result.tabs.into_iter().map(|tab| (tab.label, tab.node)).collect(),
+        result.selected,
+    )
 }
 
 #[cfg(test)]
@@ -1613,7 +1972,11 @@ mod tests {
             return;
         };
         let bodies = locate_profile_bodies(&image).unwrap();
-        let (_, _, palette) = activity_call(&image, bodies.popout_any).unwrap();
+        let (site, target, palette, arguments) = activity_call(&image, bodies.popout_any).unwrap();
+        let mut pins = Pins::open(&image, "profile_activity");
+        pins.address("site", site);
+        pins.address("target", target);
+        pins.pin("arguments", crate::utils::pins::Count(arguments));
         assert!(palette);
         banner_call(&image, &bodies).unwrap();
         role_section_calls(&image, bodies.popout_any).unwrap();
@@ -1716,6 +2079,7 @@ mod tests {
             if let Some(found) = found
                 && !image.arm64
             {
+                assert!(found.modal_app, "{variable} missing modal app argument");
                 assert_eq!(
                     crate::utils::arguments::forwards(&image, found.modal, 8),
                     Ok(()),

@@ -24,6 +24,8 @@ Phoenix has no DOM or web class names. QuickCSS and themes use the ids Phoenix g
 
 Ids combine with `>`, descendant selectors, `:hover`, `:focus-within`, `:is`, `:not` and `:where`. An id that repeats, like `#guild` or `#dm-item`, matches every one of them.
 
+Use `[data-native-key="123"]` to select a container by its numeric Phoenix key. For example, `#dm-row-frame[data-native-key="123"]` selects the row for DM channel 123. Keys depend on the element and can change between builds.
+
 `div` matches any GPUI container. Use `div[id]` for containers with a QuickCSS id and `div:not([id])` for the rest. A `*` in an id matches any number of characters, as in `#chat-row-*`.
 
 `#dm-list > div:nth-child(odd)` selects containers in odd positions. Positions start at 1 and count all direct children, including text and icons. Use `:first-child`, `:last-child`, `:nth-child(2)` or `:nth-last-child(2)`. Both nth selectors accept a positive integer, `odd` or `even`.

@@ -1,6 +1,7 @@
 import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { dispatchGatewayEvent } from "@api/Gateway";
 import { definePluginSettings } from "@api/Settings";
+import { ChannelStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
 import definePlugin, { OptionType } from "@utils/types";
@@ -38,8 +39,8 @@ function applyIgnored() {
     const ignored = getIgnored();
     for (const id of new Set([...ignored, ...applied])) {
         if (ignored.has(id) === applied.has(id)) continue;
-        const channel = lastDecoratedPayloads.get(id)?.payload;
-        if (!channel) continue;
+        const channel = lastDecoratedPayloads.get(id)?.payload ?? ChannelStore.getChannel(id);
+        if (!channel?.name) continue;
         try {
             dispatchGatewayEvent(THREAD_TYPES.has(channel.type) ? "THREAD_UPDATE" : "CHANNEL_UPDATE", channel);
         } catch (e) {
@@ -133,12 +134,14 @@ definePlugin({
     onBeforeRestRequest(req) {
         if (req.method !== "PATCH" || !req.body || typeof req.body !== "object") return;
         const id = /^\/channels\/(\d+)(?:\?|$)/.exec(req.url)?.[1];
-        const channel = id && lastDecoratedPayloads.get(id);
+        if (!id || getIgnored().has(id)) return;
+        const channel = lastDecoratedPayloads.get(id);
         if (channel && req.body.name === channel.cleaned) req.body.name = channel.payload.name;
     },
 
     gatewayBefore: {
         READY(data: any) {
+            lastDecoratedPayloads.clear();
             const ignored = getIgnored();
             let changed = false;
             if (Array.isArray(data?.guilds)) {

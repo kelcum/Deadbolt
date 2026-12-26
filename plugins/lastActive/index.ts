@@ -1,51 +1,31 @@
 import { addContextMenuItem } from "@api/ContextMenu";
-import { RestAPI } from "@api/RestAPI";
 import { ChannelStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
+import { findAuthorMessage } from "@utils/messageSearch";
 import { openChannel, showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const cleanups: (() => void)[] = [];
 
 async function findLastActive(userId: string, channelId: string | undefined, guildId: string | null | undefined) {
-    if (!userId) {
+    if (!userId || !channelId) {
         showToast?.("Channel information not available.", "critical");
         return;
     }
 
-    const rawGuildId = guildId ?? (channelId ? (ChannelStore.getChannel(channelId)?.guild_id ?? null) : null);
-    const isDM = !rawGuildId || rawGuildId === "@me";
-    const resolvedGuildId = isDM ? "@me" : rawGuildId;
-
-    const searchUrl = isDM
-        ? (channelId ? `/channels/${channelId}/messages/search` : null)
-        : `/guilds/${resolvedGuildId}/messages/search`;
-
-    if (!searchUrl) {
-        showToast?.("Channel information not available.", "critical");
-        return;
-    }
+    const channel = ChannelStore.getChannel(channelId);
+    const guild = channel?.guild_id ?? guildId;
+    const resolvedGuildId = channel?.type === 1 || channel?.type === 3 || !guild || guild === "@me" ? null : guild;
 
     try {
-        const res = await RestAPI.get({
-            url: searchUrl,
-            query: {
-                author_id: userId,
-                channel_id: channelId,
-                sort_by: "timestamp",
-                sort_order: "desc",
-                offset: 0,
-            },
-        });
-
-        const msg = res.body?.messages?.flat().find((item: any) => item?.author?.id === userId);
-        if (!msg?.id) {
+        const messageId = await findAuthorMessage(resolvedGuildId, channelId, userId, "desc");
+        if (!messageId) {
             showToast?.("Couldn't find any recent messages from this user.", "critical");
             return;
         }
 
-        openChannel?.(String(msg.channel_id || channelId || ""), isDM ? null : resolvedGuildId, String(msg.id));
+        if (!openChannel?.(channelId, resolvedGuildId, messageId)) showToast?.("Failed to jump to message.", "critical");
     } catch (error) {
         log.error("Error finding last message:", error);
         showToast?.("Failed to find messages. Check console for details.", "critical");

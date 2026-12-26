@@ -27,6 +27,18 @@ build: bundle
 build-dev: bundle
     cargo build
 
+[doc('Build the injector and loader with Rushc (experimental)')]
+build-native: bundle
+    node scripts/rushc.mjs
+
+[doc('Build the optimized native targets with Rushc (experimental)')]
+build-native-release: bundle
+    node scripts/rushc.mjs --release
+
+[doc('Build the loader with the Stardust plugin engine (experimental)')]
+build-stardust: bundle
+    node scripts/stardust.mjs build --release
+
 # Start Discord Phoenix once with the loader from the last release build (Linux: pass the Discord binary. macOS: pass nothing, or the .app)
 [unix]
 [positional-arguments]

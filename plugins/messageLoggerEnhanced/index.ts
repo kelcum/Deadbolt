@@ -43,6 +43,8 @@ type LoggedEntry = {
     ghostPing?: boolean;
     attachments?: LoggedAttachment[];
     hasEmbeds?: boolean;
+    hasEmbedImage?: boolean;
+    hasEmbedVideo?: boolean;
     at: number;
 };
 
@@ -57,7 +59,7 @@ interface CachedMsg {
     content: string;
     mentionsMe: boolean;
     attachments: LoggedAttachment[];
-    hasEmbeds: boolean;
+    embedFlags: ReturnType<typeof embedFlags>;
 }
 
 const recentCache = new Map<string, CachedMsg>();
@@ -179,6 +181,15 @@ function filterAllowedAttachments(attachments: LoggedAttachment[]): LoggedAttach
     });
 }
 
+function embedFlags(embeds: unknown) {
+    if (!Array.isArray(embeds) || !embeds.length) return {};
+    return {
+        hasEmbeds: true,
+        hasEmbedImage: embeds.some(e => e?.image || e?.thumbnail) || undefined,
+        hasEmbedVideo: embeds.some(e => e?.video) || undefined,
+    };
+}
+
 function extractCachedFromRaw(data: Record<string, any>): CachedMsg {
     const rawAttachments: Record<string, any>[] = Array.isArray(data.attachments) ? data.attachments : [];
     const attachments: LoggedAttachment[] = rawAttachments.map(a => ({
@@ -198,7 +209,7 @@ function extractCachedFromRaw(data: Record<string, any>): CachedMsg {
         content: String(data.content ?? ""),
         mentionsMe: doesMentionMe(data),
         attachments,
-        hasEmbeds: Array.isArray(data.embeds) && data.embeds.length > 0,
+        embedFlags: embedFlags(data.embeds),
     };
 }
 
@@ -329,8 +340,8 @@ function matchesQueryToken(key: string, value: string, entry: LoggedEntry): bool
             const atts = entry.attachments ?? [];
             switch (lowerVal) {
                 case "attachment": return atts.length > 0;
-                case "image": return atts.some(a => a.contentType?.startsWith("image"));
-                case "video": return atts.some(a => a.contentType?.startsWith("video"));
+                case "image": return entry.hasEmbedImage || atts.some(a => a.contentType?.startsWith("image"));
+                case "video": return entry.hasEmbedVideo || atts.some(a => a.contentType?.startsWith("video"));
                 case "embed": return Boolean(entry.hasEmbeds);
                 case "link": return LINK_RE.test(entry.content);
                 default: return false;
@@ -720,6 +731,8 @@ async function handleImportLogs(): Promise<void> {
                 author: typeof msg?.author === "string" ? msg.author : String(msg?.author?.username ?? "unknown"),
                 content: String(msg?.content ?? ""),
                 kind: msg?.kind === "edited" || item?.status === "EDITED" ? "edited" : "deleted",
+                ...embedFlags(msg?.embeds),
+                ...(msg?.hasEmbeds === true && { hasEmbeds: true, hasEmbedImage: msg.hasEmbedImage === true, hasEmbedVideo: msg.hasEmbedVideo === true }),
                 at: typeof msg?.at === "number" ? msg.at : Date.now(),
             };
             const key = `${entry.id}:${entry.kind}:${entry.at}`;
@@ -1005,7 +1018,7 @@ function handleDeleteId(id: string, channelId?: string): void {
         kind: "deleted",
         ...(prev.mentionsMe ? { ghostPing: true } : {}),
         ...(savedAttachments.length ? { attachments: savedAttachments } : {}),
-        ...(prev.hasEmbeds ? { hasEmbeds: true } : {}),
+        ...prev.embedFlags,
         at: Date.now(),
     });
 
@@ -1330,15 +1343,11 @@ definePlugin({
                     recentCache.set(id, prev);
                 }
             }
-            if (!prev || typeof data?.content !== "string" || data.content === prev.content) return;
+            if (!prev) return;
+            const previousEmbeds = prev.embedFlags;
+            if (Array.isArray(data.embeds)) prev.embedFlags = embedFlags(data.embeds);
+            if (typeof data?.content !== "string" || data.content === prev.content) return;
             if (shouldIgnore(prev, prev.mentionsMe)) return;
-
-            // Strip inline diff prefix appended by base MessageLogger so edit logs store clean before/after text.
-            const cleanNew = data.content
-                .split("\n")
-                .filter((line: string) => !(line.startsWith("-# ") && line.endsWith(" (edited)")))
-                .join("\n") || data.content;
-            if (cleanNew === prev.content) return;
 
             appendLog({
                 id,
@@ -1346,12 +1355,12 @@ definePlugin({
                 guildId: prev.guildId,
                 authorId: prev.authorId,
                 author: prev.author,
-                content: `${prev.content} -> ${cleanNew}`,
+                content: `${prev.content} -> ${data.content}`,
                 kind: "edited",
-                ...(prev.hasEmbeds ? { hasEmbeds: true } : {}),
+                ...previousEmbeds,
                 at: Date.now(),
             });
-            prev.content = cleanNew;
+            prev.content = data.content;
         },
         MESSAGE_DELETE(data: Record<string, any>) {
             const id = data?.id ? String(data.id) : "";

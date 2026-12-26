@@ -1,3 +1,4 @@
+import { updateMessage } from "@api/MessageUpdater";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, GuildStore, PermissionStore, UserStore } from "@api/Stores";
 import { Devs, PermissionsBits } from "@utils/constants";
@@ -8,9 +9,9 @@ const DEFAULT_EMOJI_SIZE = 48;
 const DEFAULT_STICKER_SIZE = 160;
 
 const CUSTOM_EMOJI_RE = /(?<!\\)<(a?):([a-zA-Z0-9_]+):(\d+)>/g;
-const FAKE_NITRO_EMOJI_RE = /\/emojis\/(\d+?)\.(png|webp|gif)/;
-const FAKE_NITRO_STICKER_RE = /\/stickers\/(\d+?)\./;
-const FAKE_NITRO_GIF_STICKER_RE = /\/attachments\/\d+?\/\d+?\/(\d+?)\.gif/;
+const FAKE_NITRO_EMOJI_RE = /^https:\/\/(?:cdn\.discordapp\.com|media\.discordapp\.net)\/emojis\/(\d+)\.(png|webp|gif)(?:[?#]|$)/;
+const FAKE_NITRO_STICKER_RE = /^https:\/\/(?:cdn\.discordapp\.com|media\.discordapp\.net)\/stickers\/(\d+)\.(?:png|webp|gif)(?:[?#]|$)/;
+const FAKE_NITRO_GIF_STICKER_RE = /^https:\/\/(?:cdn\.discordapp\.com|media\.discordapp\.net)\/attachments\/\d+\/\d+\/(\d+)\.gif(?:[?#]|$)/;
 const HYPERLINK_RE = /\[.+?\]\((https?:\/\/.+?)\)/;
 const HYPERLINK_ONLY_RE = new RegExp(`^${HYPERLINK_RE.source}$`);
 const TOKEN_OR_LINK_RE = /\[[^\]]+\]\((https?:\/\/[^)\s]+)\)|(https?:\/\/\S+)/g;
@@ -39,6 +40,7 @@ const guildEmojis = new Map<string, Map<string, CachedEmojiInfo>>();
 const emojiById = new Map<string, CachedEmojiInfo>();
 const channelToGuild = new Map<string, string>();
 const stickerInfo = new Map<string, CachedStickerInfo>();
+const transformed = new Set<string>();
 
 const settings = definePluginSettings({
     enableEmojiBypass: {
@@ -174,6 +176,7 @@ function rewriteEmojis(channelId: string, content: string): string {
 
 function transformIncomingMessage(msg: Record<string, any>): boolean {
     if (!msg || typeof msg !== "object") return false;
+    if (typeof msg.content === "string") transformed.delete(msg.id);
     if (!settings.store.transformEmojis && !settings.store.transformStickers) return false;
 
     let changed = false;
@@ -253,7 +256,8 @@ function transformIncomingMessage(msg: Record<string, any>): boolean {
                     const [, id, ext] = emojiMatch;
                     const params = URL.parse(target)?.searchParams;
                     const cached = emojiById.get(id);
-                    const name = cached?.name ?? params?.get("name") ?? "FakeNitroEmoji";
+                    const label = cached?.name ?? params?.get("name") ?? "";
+                    const name = /^\w{1,32}$/.test(label) ? label : "FakeNitroEmoji";
                     const isAnimated = ext === "gif" || params?.get("animated") === "true" || Boolean(cached?.animated);
                     strippedEmbedUrls.add(target);
                     changed = true;
@@ -272,10 +276,12 @@ function transformIncomingMessage(msg: Record<string, any>): boolean {
     }
 
     if (fakeStickers.length > 0) {
-        const existing = Array.isArray(msg.sticker_items) ? msg.sticker_items : [];
+        const existing = Array.isArray(msg.sticker_items) ? [...msg.sticker_items] : [];
         const existingIds = new Set(existing.map((s: any) => String(s?.id)));
         for (const s of fakeStickers) {
-            if (!existingIds.has(s.id)) existing.push(s);
+            if (existingIds.has(s.id)) continue;
+            existingIds.add(s.id);
+            existing.push(s);
         }
         msg.sticker_items = existing;
     }
@@ -285,13 +291,14 @@ function transformIncomingMessage(msg: Record<string, any>): boolean {
             if (embed?.type !== "image") return true;
             const url = embed.url ?? embed.image?.url;
             if (!url) return true;
-            if (strippedEmbedUrls.has(url)) return false;
-            if (settings.store.transformEmojis && FAKE_NITRO_EMOJI_RE.test(url)) return false;
-            if (settings.store.transformStickers && FAKE_NITRO_STICKER_RE.test(url)) return false;
-            return true;
+            return !strippedEmbedUrls.has(url);
         });
     }
 
+    if (msg.id) {
+        transformed.add(msg.id);
+        if (transformed.size > 2000) transformed.delete(transformed.values().next().value!);
+    }
     return true;
 }
 
@@ -375,6 +382,22 @@ definePlugin({
     tags: ["Emotes", "Appearance", "Customisation", "Chat"],
     settings,
 
+    renderMessageAccessory({ message, messageId, channelId }) {
+        if (!transformed.has(messageId)) {
+            const copy: Record<string, any> = { ...message, id: messageId };
+            if (!transformIncomingMessage(copy)) return null;
+            const patch: Record<string, unknown> = {};
+            for (const key of ["content", "attachments", "sticker_items", "embeds"]) {
+                if (copy[key] !== message[key]) patch[key] = copy[key];
+            }
+            if (!updateMessage(channelId, messageId, patch)) {
+                transformed.delete(messageId);
+                return null;
+            }
+        }
+        return { type: "text", text: "FakeNitro · Other clients may show a link", size: 12, color: "muted" };
+    },
+
     start() {
         if (originalPremiumType !== null) {
             realPremiumType = originalPremiumType;
@@ -404,10 +427,12 @@ definePlugin({
         emojiById.clear();
         channelToGuild.clear();
         stickerInfo.clear();
+        transformed.clear();
     },
 
     gateway: {
         READY(data: { guilds?: Record<string, any>[]; }) {
+            transformed.clear();
             if (Array.isArray(data?.guilds)) {
                 for (const g of data.guilds) recordGuild(g);
             }

@@ -1,10 +1,12 @@
 import { playAudio } from "@api/AudioPlayer";
+import { openContextMenu } from "@api/ContextMenu";
+import { refreshProfileTab } from "@api/ProfileTabs";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
 import { PresenceStore, UserStore } from "@api/Stores";
 import { copyToClipboard, readClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
-import { confirmAction } from "@utils/modal";
+import { confirmAction, openModal } from "@utils/modal";
 import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -20,6 +22,8 @@ interface ApiSong {
 }
 
 interface TrackInfo {
+    title?: string;
+    artist?: string;
     cover?: string;
     preview?: string;
 }
@@ -29,7 +33,7 @@ let draftUrl = "";
 const tracks = new Map<string, Promise<TrackInfo>>();
 let activePlayer: Equicord.AudioPlayer | null = null;
 let playingUrl: string | null = null;
-const remoteCache = new Map<string, { urls: string[]; at: number; lastModified?: string }>();
+const remoteCache = new Map<string, { urls: string[]; at: number; lastModified?: string; failed: boolean }>();
 
 function getSavedSongs(): string[] {
     const raw = Storage.get<string[]>(SONGS_KEY, []);
@@ -38,6 +42,31 @@ function getSavedSongs(): string[] {
 
 function saveSongs(list: string[]) {
     Storage.set(SONGS_KEY, list.slice(0, SONG_LIMIT));
+    const userId = UserStore.getCurrentUser()?.id;
+    if (userId) refreshProfileTab(userId);
+}
+
+function canAddSong(list: string[], url: string) {
+    if (list.length >= SONG_LIMIT) {
+        showToast?.(`You can save at most ${SONG_LIMIT} songs.`, "warning");
+        return false;
+    }
+    if (list.includes(url)) {
+        showToast?.("Song is already in your Spotlight.", "warning");
+        return false;
+    }
+    return true;
+}
+
+function removeSong(list: string[], index: number) {
+    if (!Number.isInteger(index) || index < 0 || index >= list.length) return;
+    if (playingUrl === list[index]) stopPreview();
+    list.splice(index, 1);
+    saveSongs(list);
+}
+
+function editSongs() {
+    openModal({ title: "Song Spotlight", size: "lg", body: { type: "plugin_settings", name: "SongSpotlight" } });
 }
 
 function isValidSongUrl(input: string): boolean {
@@ -92,11 +121,14 @@ function trackInfo(url: string): Promise<TrackInfo> {
             const res = await fetch(`https://itunes.apple.com/lookup?id=${id}`);
             if (res.ok) {
                 const song = (await res.json()).results?.[0];
-                return { cover: song?.artworkUrl100, preview: song?.previewUrl };
+                return { title: song?.trackName, artist: song?.artistName, cover: song?.artworkUrl100, preview: song?.previewUrl };
             }
         } else if (host === "open.spotify.com" || host === "soundcloud.com") {
             const res = await fetch(`https://${host}/oembed?format=json&url=${encodeURIComponent(track.origin + track.pathname)}`);
-            if (res.ok) return { cover: (await res.json()).thumbnail_url };
+            if (res.ok) {
+                const data = await res.json();
+                return { title: data.title, artist: data.author_name, cover: data.thumbnail_url };
+            }
         }
         return {};
     })().catch(() => ({}));
@@ -105,8 +137,8 @@ function trackInfo(url: string): Promise<TrackInfo> {
     return info;
 }
 
-function togglePreview(url: string) {
-    if (playingUrl === url && activePlayer) {
+function togglePreview(url: string, profileId?: string) {
+    if (playingUrl === url) {
         stopPreview();
         return;
     }
@@ -121,10 +153,24 @@ function togglePreview(url: string) {
                 if (isValidSongUrl(url)) openExternal?.(url);
                 return;
             }
-            activePlayer = playAudio(previewUrl, { volume: effectivePreviewVolume() });
+            function finished(error?: Error) {
+                if (activePlayer !== player) return;
+                activePlayer = null;
+                playingUrl = null;
+                if (profileId) refreshProfileTab(profileId);
+                if (error) showToast?.("Failed to play song preview!", "critical");
+            }
+            const player = playAudio(previewUrl, {
+                volume: effectivePreviewVolume(),
+                onEnded: finished,
+                onError: finished,
+            });
+            activePlayer = player;
         })
         .catch(() => {
-            if (playingUrl === url) playingUrl = null;
+            if (playingUrl !== url) return;
+            playingUrl = null;
+            if (profileId) refreshProfileTab(profileId);
             showToast?.("Failed to play song preview!", "critical");
         });
 }
@@ -145,6 +191,7 @@ async function fetchRemoteSongs(userId: string): Promise<string[]> {
     if (cached && Date.now() - cached.at < 60_000) return cached.urls;
     let urls = cached?.urls ?? [];
     let lastModified = cached?.lastModified;
+    let failed = true;
     try {
         const headers: Record<string, string> = {};
         if (cached?.lastModified) headers["If-Modified-Since"] = cached.lastModified;
@@ -155,15 +202,16 @@ async function fetchRemoteSongs(userId: string): Promise<string[]> {
         }
         const data = res.ok && await res.json();
         if (Array.isArray(data)) {
+            failed = false;
             urls = data.slice(0, SONG_LIMIT)
                 .map(entry => typeof entry === "string" ? entry : apiSongToUrl(entry))
-                .filter((x): x is string => Boolean(x));
+                .filter((x): x is string => Boolean(x && isValidSongUrl(x)));
             lastModified = res.headers.get("Last-Modified") || lastModified;
         }
     } catch {}
     if (running) {
         if (remoteCache.size >= 128) remoteCache.delete(remoteCache.keys().next().value!);
-        remoteCache.set(userId, { urls, at: Date.now(), lastModified });
+        remoteCache.set(userId, { urls, at: Date.now(), lastModified, failed });
     }
     return urls;
 }
@@ -173,65 +221,36 @@ function spotifyActivity(userId: string) {
     return Array.isArray(activities) ? activities.find(a => a.name === "Spotify" || a.type === 2) : undefined;
 }
 
-function showProfileSongsModal(displayName: string, ownProfile: boolean, songs: string[], spotify: any) {
-    const limit = Math.max(1, Number(settings.store.profileSongsLimit) || 3);
+async function songCards(songs: string[], inTab = false): Promise<Equicord.UiNode[]> {
+    return Promise.all(songs.map(async (url, index): Promise<Equicord.UiNode> => {
+        const { title, artist, cover, preview } = await trackInfo(url);
+        const children: Equicord.UiNode[] = [];
+        if (cover?.startsWith("https://")) {
+            const art: Equicord.UiNode = { type: "image", src: cover, size: 40, radius: 5 };
+            children.push(inTab ? { type: "stack", action: "open:" + url, children: [art] } : art);
+        }
+        const details: Equicord.UiNode[] = [{ type: "text", text: title || labelForUrl(url), weight: 600, size: 13 }];
+        if (artist) details.push({ type: "text", text: artist, size: 12, color: "muted" });
+        children.push({ type: "stack", gap: 2, flexGrow: 1, children: details });
+        if (preview?.startsWith("https://")) children.push({
+            type: "button", id: "preview-" + index, label: "",
+            icon: playingUrl === url ? "icons/Stop.svg" : "icons/Play.svg",
+            tooltip: playingUrl === url ? "Stop preview" : "Play preview",
+            action: "preview:" + url, size: "small", variant: "secondary",
+        });
+        children.push({
+            type: "button", id: "open-" + index, label: "", icon: "icons/LinkExternalSmall.svg", tooltip: "Open song",
+            action: "open:" + url, size: "small", variant: "secondary",
+        });
+        return { type: "row", align: "center", gap: 6, contextAction: inTab ? "menu:" + url : undefined, children };
+    }));
+}
 
-    if (!songs.length && !spotify) {
-        if (!ownProfile) {
-            showToast?.("No track is available for this profile.", "info");
-            return;
-        }
-        const clip = (readClipboard?.() || "").trim();
-        if (isValidSongUrl(clip)) {
-            confirmAction({
-                title: "Song Spotlight",
-                body: `No spotlight songs saved yet.\n\nAdd clipboard link to Song Spotlight?\n${clip}`,
-                confirmText: "Add Song",
-                onConfirm() {
-                    saveSongs([clip]);
-                    showToast?.("SongSpotlight: added song from clipboard.", "success");
-                },
-            });
-        } else {
-            showToast?.("SongSpotlight: no spotlight songs saved yet. Add links in plugin settings.", "info");
-        }
-        return;
-    }
-
-    const lines: string[] = [];
-    if (spotify) {
-        const track = [spotify.details, spotify.state].filter(Boolean).join(" - ");
-        lines.push(`Now Playing (${spotify.name || "Listening"}): ${track || "Active track"}`);
-        if (songs.length) lines.push("");
-    }
-    if (songs.length) {
-        const shown = settings.store.collapseSongList ? SONG_LIMIT : limit;
-        lines.push(`Spotlight Songs (${songs.length}):`);
-        for (const s of songs.slice(0, shown)) {
-            lines.push(`• ${s}`);
-        }
-        if (!settings.store.collapseSongList && songs.length > limit) {
-            lines.push(`… and ${songs.length - limit} more saved.`);
-        }
-    }
-
-    const firstUrl = songs[0];
-    confirmAction({
-        title: `Song Spotlight - ${displayName}`,
-        body: lines.join("\n"),
-        confirmText: firstUrl ? "Open First Song" : "Copy Track Info",
-        onConfirm() {
-            if (firstUrl) {
-                copyToClipboard?.(firstUrl);
-                if (isValidSongUrl(firstUrl)) openExternal?.(firstUrl);
-                showToast?.("SongSpotlight: opened & copied spotlight song.", "success");
-            } else if (spotify) {
-                const track = [spotify.details, spotify.state].filter(Boolean).join(" - ");
-                copyToClipboard?.(track || spotify.name || "Spotify");
-                showToast?.("SongSpotlight: copied currently playing track.", "success");
-            }
-        },
-    });
+function songAction(action: string, profileId?: string) {
+    const url = action.slice(action.indexOf(":") + 1);
+    if (!isValidSongUrl(url)) return;
+    if (action.startsWith("open:")) openExternal?.(url);
+    else if (action.startsWith("preview:")) togglePreview(url, profileId);
 }
 
 const settings = definePluginSettings({
@@ -402,14 +421,7 @@ const settings = definePluginSettings({
                     return;
                 }
                 const list = getSavedSongs();
-                if (list.length >= SONG_LIMIT) {
-                    showToast?.(`You can save at most ${SONG_LIMIT} songs.`, "warning");
-                    return;
-                }
-                if (list.includes(candidate)) {
-                    showToast?.("Song is already in your Spotlight.", "warning");
-                    return;
-                }
+                if (!canAddSong(list, candidate)) return;
                 list.push(candidate);
                 saveSongs(list);
                 draftUrl = "";
@@ -451,13 +463,7 @@ const settings = definePluginSettings({
                 return;
             }
             if (action.startsWith("remove:")) {
-                const idx = Number(action.slice(7));
-                const list = getSavedSongs();
-                if (idx >= 0 && idx < list.length) {
-                    if (playingUrl === list[idx]) stopPreview();
-                    list.splice(idx, 1);
-                    saveSongs(list);
-                }
+                removeSong(getSavedSongs(), Number(action.slice(7)));
                 return;
             }
             if (action === "copy") {
@@ -505,9 +511,50 @@ definePlugin({
     authors: [EquicordDevs.nexpid],
     settings,
 
+    renderProfileTab: {
+        label: "Song Spotlight",
+        priority: 2,
+        isVisible: ({ user }) => !user.bot,
+        async render({ user }) {
+            const own = user.id === UserStore.getCurrentUser()?.id;
+            const songs = own ? getSavedSongs() : await fetchRemoteSongs(user.id);
+            if (!running) return null;
+            if (!songs.length) {
+                if (own) return [
+                    { type: "text", text: "No spotlight songs saved yet.", color: "muted" },
+                    { type: "button", id: "edit", label: "Edit songs", action: "edit" },
+                ];
+                if (remoteCache.get(user.id)?.failed) return [
+                    { type: "text", text: "Could not load Song Spotlight.", color: "muted" },
+                    { type: "button", id: "retry", label: "Retry", action: "retry" },
+                ];
+                return { type: "text", text: "No spotlight songs.", color: "muted" };
+            }
+            const children = await songCards(songs.slice(0, SONG_LIMIT), true);
+            return running && children.length ? { type: "stack", gap: 6, children } : null;
+        },
+    },
+
+    renderProfileSection: {
+        async render({ userId }) {
+            if (settings.store.collapseSongList || UserStore.getUser(userId)?.bot) return null;
+            const songs = userId === UserStore.getCurrentUser()?.id ? getSavedSongs() : await fetchRemoteSongs(userId);
+            if (!running || !songs.length) return null;
+            const limit = Math.max(1, Math.min(3, settings.store.profileSongsLimit));
+            const children: Equicord.UiNode[] = [
+                { type: "heading", title: "Song Spotlight" },
+                ...await songCards(songs.slice(0, limit)),
+            ];
+            if (songs.length > limit) children.push({
+                type: "button", id: "show-all", label: "Show all songs", action: userId, variant: "secondary",
+            });
+            return running ? { type: "stack", gap: 6, children } : null;
+        },
+    },
+
     renderProfileCollection: {
         async render({ user }) {
-            if (user.bot) return null;
+            if (!settings.store.collapseSongList || user.bot) return null;
             const own = user.id === UserStore.getCurrentUser()?.id;
             const songs = own ? getSavedSongs() : await fetchRemoteSongs(user.id);
             if (!running || !songs.length) return null;
@@ -538,13 +585,66 @@ definePlugin({
     },
 
     gateway: {
-        async "equicord:extension-click"({ slot, owner, action }: Equicord.UiClickEvent) {
-            if (slot !== "profile_collection" || owner !== "SongSpotlight" || !action) return;
+        async "equicord:extension-click"({ slot, owner, action, userId, pointer }: Equicord.UiClickEvent) {
+            if (owner !== "SongSpotlight" || !action || !["profile_collection", "profile_section", "profile_tab"].includes(slot)) return;
+            if (slot === "profile_tab" && action.startsWith("menu:")) {
+                if (!pointer || !userId) return;
+                const url = action.slice(5);
+                const me = UserStore.getCurrentUser()?.id;
+                const own = userId === me;
+                const songs = own ? getSavedSongs() : remoteCache.get(userId)?.urls;
+                if (!isValidSongUrl(url) || !songs?.includes(url)) return;
+                const items: Equicord.UiMenuItem[] = [];
+                if (copyToClipboard) items.push({
+                    id: "copy-link", label: "Copy link",
+                    action() {
+                        if (copyToClipboard?.(url)) showToast?.("Copied song link.", "success");
+                        else showToast?.("Could not copy song link.", "critical");
+                    },
+                });
+                if (own) items.push({
+                    id: "remove-song", label: "Remove song",
+                    action() {
+                        confirmAction({
+                            title: "Remove song?", body: labelForUrl(url), confirmText: "Remove",
+                            onConfirm() {
+                                if (!running || UserStore.getCurrentUser()?.id !== me) return;
+                                const list = getSavedSongs();
+                                removeSong(list, list.indexOf(url));
+                            },
+                        });
+                    },
+                });
+                else if (me) items.push({
+                    id: "add-song", label: "Add to Song Spotlight",
+                    action() {
+                        if (!running || UserStore.getCurrentUser()?.id !== me || !canAddSong(getSavedSongs(), url)) return;
+                        draftUrl = url;
+                        editSongs();
+                    },
+                });
+                if (items.length) openContextMenu(pointer, "song-spotlight", items);
+                return;
+            }
+            if (action.includes(":")) return songAction(action, slot === "profile_tab" ? userId : undefined);
+            if (slot === "profile_tab") {
+                if (action === "edit" && userId && userId === UserStore.getCurrentUser()?.id) editSongs();
+                if (action === "retry" && userId && remoteCache.get(userId)?.failed) remoteCache.delete(userId);
+                return;
+            }
             const user = UserStore.getUser(action);
             const own = action === UserStore.getCurrentUser()?.id;
             const songs = own ? getSavedSongs() : await fetchRemoteSongs(action);
             const spotify = spotifyActivity(action);
-            if (running) showProfileSongsModal(user?.global_name || user?.username || "Profile", own, songs, spotify);
+            const children = await songCards(songs);
+            if (!running || !children.length) return;
+            if (spotify?.details) children.unshift({ type: "text", text: "Now playing " + spotify.details, size: 12 });
+            openModal({
+                title: "Song Spotlight - " + (user?.global_name || user?.username || "Profile"),
+                body: { type: "stack", gap: 8, children },
+                onAction: action => songAction(action),
+                onClose: stopPreview,
+            });
         },
         READY() {
             remoteCache.clear();

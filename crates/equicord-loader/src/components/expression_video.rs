@@ -4,7 +4,6 @@ use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
     io::Write,
-    path::PathBuf,
     process::{Command, Stdio},
     sync::{
         Mutex, OnceLock,
@@ -39,7 +38,7 @@ pub(super) fn emoji_preview(emoji: &str) -> Option<&'static str> {
     enqueue(&format!("{EMOJI_ASSETS}{code}.png"), false)
 }
 
-pub(super) fn preview(url: &str) -> Option<&'static str> {
+pub(in crate::components) fn preview(url: &str) -> Option<&'static str> {
     if !allowed(url) {
         return None;
     }
@@ -58,7 +57,7 @@ fn enqueue(url: &str, video: bool) -> Option<&'static str> {
         return None;
     }
     let worker = WORKER.get_or_init(|| {
-        let converter = find_converter();
+        let converter = crate::utils::find_ffmpeg();
         let (tx, rx) = mpsc::sync_channel::<String>(MAX_PREVIEWS);
         std::thread::Builder::new()
             .name("equicord-expression-previews".to_owned())
@@ -92,19 +91,15 @@ fn allowed(url: &str) -> bool {
     };
     matches!(
         authority,
-        "static.klipy.com" | "cdn.discordapp.com" | "media.discordapp.net"
+        "static.klipy.com"
+            | "cdn.discordapp.com"
+            | "media.discordapp.net"
+            | "images-ext-1.discordapp.net"
+            | "images-ext-2.discordapp.net"
     ) && matches!(
         url.split(['?', '#']).next().and_then(|s| s.rsplit_once('.')),
         Some((_, "mp4" | "webm"))
     )
-}
-
-fn find_converter() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .filter(|path| path.is_absolute())
-        .map(|path| path.join(name))
-        .find(|path| path.is_file())
 }
 
 fn load_emoji(url: &str) -> Option<&'static str> {
@@ -124,7 +119,7 @@ fn download(url: &str, max_bytes: usize) -> Option<Vec<u8>> {
 
     // This worker only receives the allowlisted media URLs above. Using the system
     // client keeps preview downloads independent of Discord's internal request ABI.
-    let curl = PathBuf::from(std::env::var_os("SystemRoot")?)
+    let curl = std::path::PathBuf::from(std::env::var_os("SystemRoot")?)
         .join("System32")
         .join("curl.exe");
     let limit = max_bytes.to_string();

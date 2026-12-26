@@ -2,6 +2,7 @@ import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, MessageStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -26,6 +27,7 @@ interface LastMessage {
     id: string;
     authorId: string;
     content: string;
+    pending?: string;
     hasAttachments: boolean;
     timestampMs: number;
     type?: number;
@@ -37,6 +39,7 @@ interface ChannelMeta {
 }
 
 let selfId: string | null = null;
+let session = 0;
 const lastByChannel = new Map<string, LastMessage>();
 const channelMeta = new Map<string, ChannelMeta>();
 
@@ -103,6 +106,7 @@ definePlugin({
     },
 
     stop() {
+        session++;
         lastByChannel.clear();
         channelMeta.clear();
         selfId = null;
@@ -110,7 +114,10 @@ definePlugin({
 
     gateway: {
         READY(data: { user?: { id?: string }; private_channels?: Record<string, any>[] }) {
-            if (typeof data?.user?.id === "string") selfId = data.user.id;
+            session++;
+            lastByChannel.clear();
+            channelMeta.clear();
+            selfId = data.user?.id ?? null;
             if (Array.isArray(data?.private_channels)) {
                 for (const ch of data.private_channels) recordChannel(ch);
             }
@@ -157,11 +164,11 @@ definePlugin({
         },
     },
 
-    onBeforeMessageSend(channelId, message) {
-        if (message.content.trim().startsWith("/")) return;
+    onBeforeMessageSend(channelId, message, options) {
+        if (message.messageReference || message.tts || options.uploads.length || options.stickerIds.length) return;
+        if (!message.content.trim() || message.content.trimStart().startsWith("/")) return;
         const meId = selfId ?? (typeof UserStore.getCurrentUser()?.id === "string" ? UserStore.getCurrentUser()!.id : null);
-        if (!meId || !message.content) return;
-        if (message.messageReference) return;
+        if (!meId) return;
         const last = getLastMessage(channelId);
         if (!last || last.authorId !== meId) return;
         if (last.type !== undefined && last.type !== 0 && last.type !== 19) return;
@@ -174,21 +181,30 @@ definePlugin({
         if (Date.now() - last.timestampMs > windowMs) return;
 
         const separator = settings.store.useSpace ? " " : "\n";
-        const newContent = last.content + separator + message.content;
+        const newContent = (last.pending ?? last.content) + separator + message.content;
         const maxLength = UserStore.getCurrentUser()?.premium_type === 2 ? 4000 : 2000;
         if (newContent.length > maxLength) return;
 
-        const prevContent = last.content;
-        last.content = newContent;
+        const editing = last.pending !== undefined;
+        last.pending = newContent;
+        if (editing) return { cancel: true };
 
-        RestAPI.patch({
-            url: `/channels/${channelId}/messages/${last.id}`,
-            body: { content: newContent },
-        }).catch(() => {
-            if (lastByChannel.get(channelId)?.id === last.id) {
-                last.content = prevContent;
+        const started = session;
+        void (async () => {
+            while (session === started && last.pending !== undefined) {
+                const content = last.pending;
+                try {
+                    await RestAPI.patch({
+                        url: `/channels/${channelId}/messages/${last.id}`,
+                        body: { content },
+                    });
+                    last.content = content;
+                } catch {
+                    if (session === started && last.pending === content) showToast?.("Could not merge the messages.", "danger");
+                }
+                if (last.pending === content) last.pending = undefined;
             }
-        });
+        })();
 
         return { cancel: true };
     },
