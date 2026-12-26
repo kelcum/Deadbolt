@@ -216,8 +216,18 @@ fn dir() -> PathBuf {
     home().join("settings")
 }
 
+fn read_patiently(path: &Path) -> std::io::Result<Vec<u8>> {
+    for _ in 0..10 {
+        match fs::read(path) {
+            Err(err) if err.kind() != ErrorKind::NotFound => std::thread::sleep(Duration::from_millis(20)),
+            read => return read,
+        }
+    }
+    fs::read(path)
+}
+
 fn load() -> BTreeMap<String, Value> {
-    match fs::read(dir().join("settings.json")) {
+    match read_patiently(&dir().join("settings.json")) {
         Ok(bytes) => match serde_json::from_slice(&bytes) {
             Ok(values) => return values,
             Err(err) => {
@@ -870,6 +880,27 @@ pub(crate) mod tests {
             r#"{"other":1}"#
         );
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_settings_file_that_is_locked_for_a_moment_is_still_read() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let home = Home::new("briefly-locked");
+        let file = home.join("settings").join("settings.json");
+        fs::create_dir_all(dir()).unwrap();
+        fs::write(&file, r#"{"keep":true}"#).unwrap();
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(held);
+        });
+        let loaded = load();
+        release.join().unwrap();
+        let state = disk();
+        mark(Disk::Known);
+        assert_eq!(loaded.get("keep"), Some(&Value::Bool(true)));
+        assert!(state == Disk::Known);
     }
 
     #[test]
