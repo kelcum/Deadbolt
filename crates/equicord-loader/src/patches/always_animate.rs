@@ -1,17 +1,19 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde_json::Value as Json;
 
 use super::locate::{functions_referencing, x86_entry};
 use crate::api::{SharedString, settings_model};
+use crate::plugins::natives;
 use crate::utils::flow::{self, Holder, Value};
 use crate::utils::hook::{Hook, replace_direct_call};
 use crate::utils::image::{Callees, Image, Slots, Survivors, choose};
 use crate::utils::ops::{Op, Operand, Target};
 
+const STATIC: usize = 0;
 const ANIMATED: usize = 1;
 
 static ASSET: AtomicUsize = AtomicUsize::new(0);
@@ -27,8 +29,10 @@ static UNFOCUSED_OFFSET: AtomicUsize = AtomicUsize::new(0);
 static HOVER_PLAYS: AtomicUsize = AtomicUsize::new(0);
 static HOVER_POLICY_OFFSET: AtomicUsize = AtomicUsize::new(0);
 
+static REDUCED: AtomicBool = AtomicBool::new(false);
+
 thread_local! {
-    static IN_NAMEPLATE: Cell<bool> = const { Cell::new(false) };
+    static NAMEPLATE_MOTION: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 #[repr(C)]
@@ -55,6 +59,22 @@ fn enabled(setting: &str) -> bool {
         values.get("plugins.AlwaysAnimate.enabled").and_then(Json::as_bool) == Some(true)
             && values.get(setting).and_then(Json::as_bool).unwrap_or(true)
     })
+}
+
+fn forced(setting: &str) -> Option<bool> {
+    if REDUCED.load(Ordering::Relaxed) {
+        Some(false)
+    } else {
+        enabled(setting).then_some(true)
+    }
+}
+
+fn shop_kind(kind: usize, motion: Option<bool>) -> usize {
+    match (kind as u8, motion) {
+        (0, Some(true)) => ANIMATED,
+        (1, Some(false)) => STATIC,
+        _ => kind,
+    }
 }
 
 fn asset_setting(path: &str) -> &'static str {
@@ -105,8 +125,8 @@ extern "C-unwind" fn asset_detour(
     let original: Asset = unsafe { std::mem::transmute(ASSET.load(Ordering::Acquire)) };
     // SAFETY: Phoenix lends both for the call.
     let ([_, path], mut options) = unsafe { (*paths, *options) };
-    if enabled(asset_setting(path)) {
-        options.animated = 1;
+    if let Some(animated) = forced(asset_setting(path)) {
+        options.animated = animated.into();
     }
     original(cdn, paths, hash, len, &options, quality, webp)
 }
@@ -116,8 +136,8 @@ extern "C-unwind" fn decoration_detour(cdn: usize, decoration: usize, options: *
     let original: Decoration = unsafe { std::mem::transmute(DECORATION.load(Ordering::Acquire)) };
     // SAFETY: Phoenix lends the options for the call.
     let mut options = unsafe { *options };
-    if enabled("plugins.AlwaysAnimate.icons") {
-        options.animated = 1;
+    if let Some(animated) = forced("plugins.AlwaysAnimate.icons") {
+        options.animated = animated.into();
     }
     original(cdn, decoration, &options)
 }
@@ -125,23 +145,22 @@ extern "C-unwind" fn decoration_detour(cdn: usize, decoration: usize, options: *
 extern "C-unwind" fn nameplate_detour(cdn: usize, nameplate: usize) -> Words<9> {
     // SAFETY: set before the entry is patched.
     let original: Nameplate = unsafe { std::mem::transmute(NAMEPLATE.load(Ordering::Acquire)) };
-    IN_NAMEPLATE.set(enabled("plugins.AlwaysAnimate.nameplates"));
+    NAMEPLATE_MOTION.set(forced("plugins.AlwaysAnimate.nameplates"));
     let urls = original(cdn, nameplate);
-    IN_NAMEPLATE.set(false);
+    NAMEPLATE_MOTION.set(None);
     urls
 }
 
 extern "C-unwind" fn shop_asset_detour(cdn: usize, sku: usize, kind: usize, suffix: usize, len: usize) -> Words<3> {
     // SAFETY: set before the entry is patched.
     let original: ShopAsset = unsafe { std::mem::transmute(SHOP_ASSET.load(Ordering::Acquire)) };
-    let still = kind as u8 == 0 && IN_NAMEPLATE.get();
-    original(cdn, sku, if still { ANIMATED } else { kind }, suffix, len)
+    original(cdn, sku, shop_kind(kind, NAMEPLATE_MOTION.get()), suffix, len)
 }
 
 extern "C-unwind" fn status_emoji_detour(app: usize, hovered: usize, focused: usize, cx: usize) -> bool {
     // SAFETY: set before the entry is patched.
     let original: StatusEmoji = unsafe { std::mem::transmute(STATUS_EMOJI.load(Ordering::Acquire)) };
-    enabled("plugins.AlwaysAnimate.statusEmojis") || original(app, hovered, focused, cx)
+    forced("plugins.AlwaysAnimate.statusEmojis").unwrap_or_else(|| original(app, hovered, focused, cx))
 }
 
 extern "C-unwind" fn media_detour(media: *mut u8, url: *const u8, window: usize, cx: usize) -> Words<7> {
@@ -149,7 +168,10 @@ extern "C-unwind" fn media_detour(media: *mut u8, url: *const u8, window: usize,
     let original: Media = unsafe { std::mem::transmute(MEDIA.load(Ordering::Acquire)) };
     // SAFETY: Phoenix lends both for the call, and the locator reads the flags' places out of it.
     unsafe {
-        if settings_at(url).iter().any(|setting| enabled(setting)) {
+        let motion = settings_at(url).iter().find_map(|setting| forced(setting));
+        if motion == Some(false) {
+            media.add(PLAY_OFFSET.load(Ordering::Relaxed)).write(0);
+        } else if motion == Some(true) {
             media.add(PLAY_OFFSET.load(Ordering::Relaxed)).write(1);
             let unfocused = media.add(UNFOCUSED_OFFSET.load(Ordering::Relaxed));
             unfocused.write(unfocused.read().max(1));
@@ -163,15 +185,18 @@ extern "C-unwind" fn hover_plays(state: usize, policy: *const u8, hovered: usize
     let original: HoverPlays = unsafe { std::mem::transmute(HOVER_PLAYS.load(Ordering::Acquire)) };
     // SAFETY: the image that plays on hover starts with its animated address and holds the policy.
     let settings = unsafe { settings_at(policy.sub(HOVER_POLICY_OFFSET.load(Ordering::Relaxed))) };
-    settings.first().is_some_and(|setting| enabled(setting)) || original(state, policy, hovered, window, cx)
+    settings
+        .first()
+        .and_then(|setting| forced(setting))
+        .unwrap_or_else(|| original(state, policy, hovered, window, cx))
 }
 
 /// # Safety
 /// `name` is the display name Phoenix is about to render, and it owns it.
 unsafe fn animate_gradient(name: *mut u8) {
-    if enabled("plugins.AlwaysAnimate.roleGradients") {
+    if let Some(animated) = forced("plugins.AlwaysAnimate.roleGradients") {
         // SAFETY: the locator reads the flag's place out of the render.
-        unsafe { name.add(GRADIENT_OFFSET.load(Ordering::Relaxed)).write(1) };
+        unsafe { name.add(GRADIENT_OFFSET.load(Ordering::Relaxed)).write(animated.into()) };
     }
 }
 
@@ -496,6 +521,13 @@ fn locate(image: &Image) -> Result<Found, String> {
     })
 }
 
+fn set_reduced_motion(args: &Json) -> Result<Json, String> {
+    let reduced = args[0].as_bool().ok_or("setReducedMotion expects a boolean")?;
+    REDUCED.store(reduced, Ordering::Relaxed);
+    crate::components::gpui::redraw_workspace();
+    Ok(Json::Bool(true))
+}
+
 pub fn install(image: &Image) -> String {
     let found = match locate(image) {
         Ok(found) => found,
@@ -532,7 +564,10 @@ pub fn install(image: &Image) -> String {
         hover_plays as *const () as usize,
         || Ok(()),
     ) {
-        Ok(()) => format!("always_animate: hooked images at {:#x}", found.asset - image.base),
+        Ok(()) => {
+            natives::register("setReducedMotion", set_reduced_motion);
+            format!("always_animate: hooked images at {:#x}", found.asset - image.base)
+        }
         Err(err) => format!("always_animate: images that play on hover: {err}"),
     }
 }
@@ -563,6 +598,35 @@ mod tests {
             pins.address("hover_site", found.hover.site);
             pins.address("hover_plays", found.hover.plays);
             pins.pin("hover_policy_offset", Offset(found.hover.policy));
+        }
+    }
+
+    #[test]
+    fn reduced_motion_wins_over_always_animate_until_it_is_turned_off() {
+        let _home = settings_model::tests::Home::new("reduced-motion");
+        let icons = "plugins.AlwaysAnimate.icons";
+        assert_eq!(forced(icons), None);
+        set_reduced_motion(&serde_json::json!([true])).unwrap();
+        assert_eq!(forced(icons), Some(false));
+        settings_model::put("plugins.AlwaysAnimate.enabled", Json::Bool(true));
+        assert_eq!(forced(icons), Some(false));
+        assert!(set_reduced_motion(&serde_json::json!(["on"])).is_err());
+        assert_eq!(forced(icons), Some(false));
+        set_reduced_motion(&serde_json::json!([false])).unwrap();
+        assert_eq!(forced(icons), Some(true));
+        settings_model::put("plugins.AlwaysAnimate.enabled", Json::Bool(false));
+        assert_eq!(forced(icons), None);
+    }
+
+    #[test]
+    fn a_nameplate_swaps_only_its_still_and_moving_pictures() {
+        const VIDEO: usize = 2;
+        for (motion, kinds) in [
+            (None, [STATIC, ANIMATED, VIDEO]),
+            (Some(true), [ANIMATED, ANIMATED, VIDEO]),
+            (Some(false), [STATIC, STATIC, VIDEO]),
+        ] {
+            assert_eq!([STATIC, ANIMATED, VIDEO].map(|kind| shop_kind(kind, motion)), kinds);
         }
     }
 
