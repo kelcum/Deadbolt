@@ -94,6 +94,45 @@ pub struct State {
     float: bool,
 }
 
+enum Pending {
+    Small(Vec<(usize, State)>),
+    Large(BTreeMap<usize, State>),
+}
+
+impl Pending {
+    fn push(&mut self, key: usize, state: &State) {
+        if let Self::Small(items) = self {
+            if let Some((_, waiting)) = items.iter_mut().find(|(k, _)| *k == key) {
+                waiting.merge(state);
+                return;
+            }
+            if items.len() < 8 {
+                items.push((key, state.clone()));
+                return;
+            }
+            *self = Self::Large(std::mem::take(items).into_iter().collect());
+        }
+        if let Self::Large(items) = self {
+            match items.get_mut(&key) {
+                Some(waiting) => waiting.merge(state),
+                None => {
+                    items.insert(key, state.clone());
+                }
+            }
+        }
+    }
+
+    fn remove(&mut self, key: usize) -> Option<State> {
+        match self {
+            Self::Small(items) => {
+                let index = items.iter().position(|(k, _)| *k == key)?;
+                Some(items.swap_remove(index).1)
+            }
+            Self::Large(items) => items.remove(&key),
+        }
+    }
+}
+
 // Arguments past the registers sit in 8 byte slots above the return address, after the 32 byte home area on
 // Win64. Apple's arm64 ABI packs smaller ones, which this does not follow.
 const STACK_ARGUMENTS: usize = 8;
@@ -740,15 +779,10 @@ fn walk_all<T>(
             };
             resume = state.clone();
         }
-        let mut pending: BTreeMap<usize, State> = BTreeMap::new();
+        let mut pending = Pending::Small(Vec::new());
         let mut reached = true;
         for insn in ops::code(image, start, end) {
-            let incoming = if pending.is_empty() {
-                None
-            } else {
-                pending.remove(&insn.at)
-            };
-            match (incoming, reached) {
+            match (pending.remove(insn.at), reached) {
                 (Some(other), true) => state.merge(&other),
                 (Some(other), false) => state = other,
                 (None, false) => state = resume.clone(),
@@ -777,12 +811,7 @@ fn walk_all<T>(
                 && target > insn.at
                 && target < end
             {
-                match pending.get_mut(&target) {
-                    Some(waiting) => waiting.merge(&state),
-                    None => {
-                        pending.insert(target, state.clone());
-                    }
-                }
+                pending.push(target, &state);
             }
             if !probes && matches!(insn.op, Op::Call(_) | Op::Jump(Target::Register(_) | Target::Memory(_))) {
                 resume = state.clone();
@@ -995,6 +1024,34 @@ mod tests {
             references(&arm, at, arm.base + arm.size),
             [(at + 4, page + 0x18), (at + 8, page + 0x20)]
         );
+    }
+
+    #[test]
+    fn pending_states_match_the_tree_across_promotion() {
+        let mut pending = Pending::Small(Vec::new());
+        let mut expected = BTreeMap::<usize, State>::new();
+        for key in [4, 2, 4, 9, 1, 0, 5, 8, 3, 6, 7, 1, 6] {
+            let mut state = State::entry(Abi::Win64);
+            state.store(-8, Value::Constant(key as u64));
+            state.store(-16, Value::Constant(expected.len() as u64));
+            pending.push(key, &state);
+            match expected.get_mut(&key) {
+                Some(waiting) => waiting.merge(&state),
+                None => {
+                    expected.insert(key, state);
+                }
+            }
+            if key == 9 {
+                assert!(pending.remove(10).is_none());
+                assert_eq!(pending.remove(2), expected.remove(&2));
+            }
+        }
+        assert!(matches!(pending, Pending::Large(_)));
+        for key in [3, 6, 1, 0, 4, 7, 5, 8, 9] {
+            assert_eq!(pending.remove(key), expected.remove(&key));
+            assert!(pending.remove(key).is_none());
+        }
+        assert!(expected.is_empty());
     }
 
     #[test]
