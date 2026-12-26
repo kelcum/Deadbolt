@@ -155,13 +155,13 @@ fn locate_adapter(image: &Image, message: &[u8]) -> Result<usize, String> {
             .copied()
             .filter(|&caller| {
                 let mut reached = vec![caller];
-                for _ in 0..3 {
+                (0..4).any(|_| {
                     reached = reached
-                        .into_iter()
-                        .flat_map(|at| image.callees(at, Callees::DIRECT_AND_SLOT_CALLS))
+                        .iter()
+                        .flat_map(|&at| image.callees(at, Callees::DIRECT_AND_SLOT_CALLS))
                         .collect();
-                }
-                callers.iter().any(|other| *other != caller && reached.contains(other))
+                    callers.iter().any(|other| *other != caller && reached.contains(other))
+                })
             })
             .collect(),
         "message adapter",
