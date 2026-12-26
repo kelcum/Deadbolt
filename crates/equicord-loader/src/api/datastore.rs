@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::api::settings_model;
 use crate::{home, log};
 
 // Starts a key that is not a string, its JSON follows.
@@ -21,7 +22,7 @@ static CACHE: OnceLock<RwLock<HashMap<PathBuf, BTreeMap<String, Value>>>> = Once
 static KEPT_PATHS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 static WRITER: Mutex<()> = Mutex::new(());
 static DISK_WRITER: Mutex<()> = Mutex::new(());
-static DIRTY: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+static DIRTY: Mutex<BTreeMap<PathBuf, BTreeSet<String>>> = Mutex::new(BTreeMap::new());
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn unique_tmp_path(target: &Path) -> PathBuf {
@@ -121,17 +122,32 @@ fn load_from_disk(path: &Path) -> BTreeMap<String, Value> {
     }
 }
 
-fn save_to_disk(path: &Path, map: &BTreeMap<String, Value>) -> Result<(), String> {
+fn save_to_disk(path: &Path, map: &BTreeMap<String, Value>, changed: &BTreeSet<String>) -> Result<(), String> {
     if is_kept(path) {
         return Err(format!(
             "datastore {} could not be backed up when read, so it is not replaced",
             path.display()
         ));
     }
-    let text = serde_json::to_string(map).map_err(|err| err.to_string())?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    let _held = path.parent().and_then(settings_model::hold_files);
+    let on_disk = match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice::<BTreeMap<String, Value>>(&bytes).ok(),
+        Err(err) if err.kind() == ErrorKind::NotFound => None,
+        Err(err) => return Err(err.to_string()),
+    };
+    let text = match on_disk {
+        Some(mut merged) => {
+            for key in changed {
+                match map.get(key) {
+                    Some(value) => merged.insert(key.clone(), value.clone()),
+                    None => merged.remove(key),
+                };
+            }
+            serde_json::to_string(&merged)
+        }
+        None => serde_json::to_string(map),
     }
+    .map_err(|err| err.to_string())?;
     let tmp = unique_tmp_path(path);
     if let Err(err) = fs::write(&tmp, &text).and_then(|()| fs::rename(&tmp, path)) {
         let _ = fs::remove_file(&tmp);
@@ -233,18 +249,29 @@ mod flusher {
 
             for path in ready {
                 let _disk = DISK_WRITER.lock().unwrap_or_else(|e| e.into_inner());
+                let changed = DIRTY
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&path)
+                    .cloned()
+                    .unwrap_or_default();
                 let snapshot = {
                     let guard = cache().read().unwrap_or_else(|e| e.into_inner());
                     guard.get(&path).cloned()
                 };
                 let Some(map) = snapshot else { continue };
-                if let Err(err) = save_to_disk(&path, &map) {
+                if let Err(err) = save_to_disk(&path, &map, &changed) {
                     log(&format!("datastore: async save {} failed: {err}", path.display()));
                     continue;
                 }
                 let mut dirty = DIRTY.lock().unwrap_or_else(|e| e.into_inner());
-                if cache().read().unwrap_or_else(|e| e.into_inner()).get(&path) == Some(&map) {
-                    dirty.remove(&path);
+                let stores = cache().read().unwrap_or_else(|e| e.into_inner());
+                let now = stores.get(&path);
+                if let Some(keys) = dirty.get_mut(&path) {
+                    keys.retain(|key| !changed.contains(key) || now.and_then(|now| now.get(key)) != map.get(key));
+                    if keys.is_empty() {
+                        dirty.remove(&path);
+                    }
                 }
             }
         }
@@ -268,7 +295,7 @@ fn read_store<R>(store: Option<&str>, f: impl FnOnce(&BTreeMap<String, Value>) -
 
 fn mutate_store_sync<R>(
     store: Option<&str>,
-    f: impl FnOnce(&mut BTreeMap<String, Value>) -> (bool, R),
+    f: impl FnOnce(&mut BTreeMap<String, Value>) -> (BTreeSet<String>, R),
 ) -> Result<R, String> {
     let _writer = WRITER.lock().unwrap_or_else(|e| e.into_inner());
     let _disk = DISK_WRITER.lock().unwrap_or_else(|e| e.into_inner());
@@ -277,9 +304,12 @@ fn mutate_store_sync<R>(
         let guard = cache().read().unwrap_or_else(|e| e.into_inner());
         guard.get(&path).cloned().unwrap_or_else(|| load_from_disk(&path))
     };
-    let (dirty, result) = f(&mut map);
-    if dirty {
-        save_to_disk(&path, &map)?;
+    let (mut changed, result) = f(&mut map);
+    if !changed.is_empty() {
+        let mut dirty = DIRTY.lock().unwrap_or_else(|e| e.into_inner());
+        changed.extend(dirty.get(&path).into_iter().flatten().cloned());
+        save_to_disk(&path, &map, &changed)?;
+        dirty.remove(&path);
         #[cfg(not(test))]
         flusher::cancel(&path);
     }
@@ -292,7 +322,7 @@ fn mutate_store_sync<R>(
 #[cfg(test)]
 fn mutate_store<R>(
     store: Option<&str>,
-    f: impl FnOnce(&mut BTreeMap<String, Value>) -> (bool, R),
+    f: impl FnOnce(&mut BTreeMap<String, Value>) -> (BTreeSet<String>, R),
 ) -> Result<R, String> {
     mutate_store_sync(store, f)
 }
@@ -300,7 +330,7 @@ fn mutate_store<R>(
 #[cfg(not(test))]
 fn mutate_store<R>(
     store: Option<&str>,
-    f: impl FnOnce(&mut BTreeMap<String, Value>) -> (bool, R),
+    f: impl FnOnce(&mut BTreeMap<String, Value>) -> (BTreeSet<String>, R),
 ) -> Result<R, String> {
     let _writer = WRITER.lock().unwrap_or_else(|e| e.into_inner());
     let path = store_path(store);
@@ -318,8 +348,8 @@ fn mutate_store<R>(
             .get(&path)
             .cloned()
             .unwrap_or_default();
-        let (dirty, result) = f(&mut map);
-        if dirty {
+        let (changed, result) = f(&mut map);
+        if !changed.is_empty() {
             return Err(format!(
                 "datastore {} could not be backed up when read, so it is not replaced",
                 path.display()
@@ -327,19 +357,25 @@ fn mutate_store<R>(
         }
         return Ok(result);
     }
-    let (dirty, result) = {
+    let (changed, result) = {
         let mut guard = cache().write().unwrap_or_else(|e| e.into_inner());
         let map = guard.entry(path.clone()).or_default();
         f(map)
     };
+    let dirty = !changed.is_empty();
     if dirty {
-        DIRTY.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone());
+        DIRTY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(path.clone())
+            .or_default()
+            .extend(changed.iter().cloned());
     }
     if dirty && !flusher::schedule(path.clone()) {
         let _disk = DISK_WRITER.lock().unwrap_or_else(|e| e.into_inner());
         let snapshot = cache().read().unwrap_or_else(|e| e.into_inner()).get(&path).cloned();
         if let Some(map) = snapshot {
-            save_to_disk(&path, &map)?;
+            save_to_disk(&path, &map, &changed)?;
         }
     }
     Ok(result)
@@ -364,9 +400,9 @@ pub fn flush() {
         std::thread::sleep(Duration::from_millis(5));
     };
     let Ok(dirty) = DIRTY.try_lock() else { return };
-    for path in dirty.iter() {
+    for (path, changed) in dirty.iter() {
         if let Some(map) = stores.get(path)
-            && let Err(err) = save_to_disk(path, map)
+            && let Err(err) = save_to_disk(path, map, changed)
         {
             log(&format!("datastore: save {} at exit failed: {err}", path.display()));
         }
@@ -380,51 +416,41 @@ pub fn get(store: Option<&str>, key: &str) -> Option<Value> {
 pub fn set(store: Option<&str>, key: String, value: Value) -> Result<(), String> {
     mutate_store(store, |map| {
         if map.get(&key) == Some(&value) {
-            (false, ())
+            (BTreeSet::new(), ())
         } else {
-            map.insert(key, value);
-            (true, ())
+            map.insert(key.clone(), value);
+            (BTreeSet::from([key]), ())
         }
     })
 }
 
 pub fn set_many(store: Option<&str>, entries: Vec<(String, Value)>) -> Result<(), String> {
     mutate_store(store, |map| {
-        let mut dirty = false;
+        let mut changed = BTreeSet::new();
         for (k, v) in entries {
             if map.get(&k) != Some(&v) {
-                map.insert(k, v);
-                dirty = true;
+                map.insert(k.clone(), v);
+                changed.insert(k);
             }
         }
-        (dirty, ())
+        (changed, ())
     })
 }
 
 pub fn del(store: Option<&str>, key: &str) -> Result<(), String> {
-    mutate_store(store, |map| (map.remove(key).is_some(), ()))
+    del_many(store, &[key.to_owned()])
 }
 
 pub fn del_many(store: Option<&str>, keys: &[String]) -> Result<(), String> {
     mutate_store(store, |map| {
-        let mut dirty = false;
-        for k in keys {
-            if map.remove(k).is_some() {
-                dirty = true;
-            }
-        }
-        (dirty, ())
+        let removed = keys.iter().filter(|key| map.remove(*key).is_some()).cloned();
+        (removed.collect(), ())
     })
 }
 
 pub fn clear(store: Option<&str>) -> Result<(), String> {
     mutate_store(store, |map| {
-        if map.is_empty() {
-            (false, ())
-        } else {
-            map.clear();
-            (true, ())
-        }
+        (std::mem::take(map).into_keys().collect(), ())
     })
 }
 
@@ -488,9 +514,14 @@ pub fn import_entries(value: &Value) -> Result<usize, String> {
     }
     let count = pairs.len();
     mutate_store_sync(None, |map| {
-        let before = map.clone();
-        map.extend(pairs);
-        (*map != before, ())
+        let mut changed = BTreeSet::new();
+        for (key, value) in pairs {
+            if map.get(&key) != Some(&value) {
+                map.insert(key.clone(), value);
+                changed.insert(key);
+            }
+        }
+        (changed, ())
     })?;
     Ok(count)
 }
@@ -593,7 +624,7 @@ mod tests {
 
         let path = store_path(None);
         fs::remove_file(&path).unwrap();
-        DIRTY.lock().unwrap().insert(path.clone());
+        DIRTY.lock().unwrap().entry(path.clone()).or_default();
         flush();
         assert_eq!(load_from_disk(&path).len(), 3);
 
@@ -607,5 +638,23 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_save_keeps_what_another_discord_stored_meanwhile() {
+        let _home = crate::api::settings_model::tests::Home::new("datastore-two-discords");
+        set(None, "mine".into(), json!(1)).unwrap();
+        set(None, "gone".into(), json!(1)).unwrap();
+        let path = store_path(None);
+        let mut other = load_from_disk(&path);
+        other.insert("theirs".to_owned(), json!(2));
+        fs::write(&path, serde_json::to_string(&other).unwrap()).unwrap();
+
+        set(None, "mine".into(), json!(3)).unwrap();
+        del(None, "gone").unwrap();
+        assert_eq!(
+            serde_json::to_value(load_from_disk(&path)).unwrap(),
+            json!({ "mine": 3, "theirs": 2 })
+        );
     }
 }

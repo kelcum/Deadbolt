@@ -72,6 +72,22 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_build_is_left_alone_and_patched_on_the_next_try() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let shipped = discord_exe(BUILD, 0x3010, SHIPPED_FLAGS);
+        let (dir, lib) = app_with("locked", &shipped);
+        let exe = dir.join("DiscordCanary.exe");
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&exe).unwrap();
+        assert!(patch(&lib, &exe).is_err());
+        drop(held);
+        assert_eq!(std::fs::read(&exe).unwrap(), shipped);
+        assert!(!dir.join("version.dll").exists());
+        assert!(!dir.join(RECORD).exists());
+        assert!(matches!(patch(&lib, &exe), Ok(Patched::Now)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_file_without_load_flags_is_left_alone() {
         let (dir, lib) = app_with("not-pe", b"MZ, cut short");
         let exe = dir.join("DiscordCanary.exe");

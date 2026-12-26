@@ -162,15 +162,15 @@ fn host_object<'js>(ctx: &Ctx<'js>, shared: &Arc<Shared>, name: &str) -> rquickj
         "clearTimer",
         Function::new(ctx.clone(), move |id: u32| host::clear_timer(&state, &owner, id))?,
     )?;
-    let owner = name.to_owned();
+    let (state, owner) = (shared.clone(), name.to_owned());
     host.set(
         "readStorage",
-        Function::new(ctx.clone(), move || host::read_storage(&owner))?,
+        Function::new(ctx.clone(), move || host::read_storage(&state, &owner))?,
     )?;
-    let owner = name.to_owned();
+    let (state, owner) = (shared.clone(), name.to_owned());
     host.set(
         "writeStorage",
-        Function::new(ctx.clone(), move |json: String| host::write_storage(&owner, &json))?,
+        Function::new(ctx.clone(), move |json: String| host::write_storage(&state, &owner, &json))?,
     )?;
     let state = shared.clone();
     host.set(

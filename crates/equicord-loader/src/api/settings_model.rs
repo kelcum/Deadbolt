@@ -1,12 +1,13 @@
 // Native mirror of Equicord's settings. Stored flat in home()/settings/settings.json,
 // keyed by their path in Equicord's settings.json.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -194,6 +195,7 @@ static LISTENERS: RwLock<Vec<fn(&str)>> = RwLock::new(Vec::new());
 static WRITER: Mutex<()> = Mutex::new(());
 static DISK: Mutex<Disk> = Mutex::new(Disk::Known);
 static SAVE_REFUSED: AtomicBool = AtomicBool::new(false);
+static UNSAVED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 #[derive(Clone, Copy, PartialEq)]
 enum Disk {
@@ -214,8 +216,18 @@ fn dir() -> PathBuf {
     home().join("settings")
 }
 
+fn read_patiently(path: &Path) -> std::io::Result<Vec<u8>> {
+    for _ in 0..10 {
+        match fs::read(path) {
+            Err(err) if err.kind() != ErrorKind::NotFound => std::thread::sleep(Duration::from_millis(20)),
+            read => return read,
+        }
+    }
+    fs::read(path)
+}
+
 fn load() -> BTreeMap<String, Value> {
-    match fs::read(dir().join("settings.json")) {
+    match read_patiently(&dir().join("settings.json")) {
         Ok(bytes) => match serde_json::from_slice(&bytes) {
             Ok(values) => return values,
             Err(err) => {
@@ -247,7 +259,7 @@ fn load() -> BTreeMap<String, Value> {
         .map(|(k, v)| (k.trim().to_owned(), Value::Bool(v.trim() == "1")))
         .collect();
     if !values.is_empty() {
-        save_logged(&text_of(&values));
+        save_logged(&values, values.keys().map(String::as_str));
     }
     values
 }
@@ -273,8 +285,59 @@ fn save(text: &str) -> std::io::Result<()> {
     fs::rename(&tmp, d.join("settings.json"))
 }
 
-fn save_logged(text: &str) {
-    if let Err(err) = save(text) {
+pub(crate) fn hold_files(dir: &Path) -> Option<fs::File> {
+    fs::create_dir_all(dir).ok()?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("write.lock"))
+        .ok()?;
+    for _ in 0..100 {
+        if file.try_lock().is_ok() {
+            return Some(file);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    None
+}
+
+fn save_changed<'a>(
+    values: &BTreeMap<String, Value>,
+    changed: impl IntoIterator<Item = &'a str>,
+) -> std::io::Result<()> {
+    let mut unsaved = UNSAVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut keys = unsaved.clone();
+    keys.extend(changed.into_iter().map(str::to_owned));
+    let _held = hold_files(&dir());
+    let on_disk = match fs::read(dir().join("settings.json")) {
+        Ok(bytes) => serde_json::from_slice::<BTreeMap<String, Value>>(&bytes).ok(),
+        Err(err) if err.kind() == ErrorKind::NotFound => None,
+        Err(err) => return Err(err),
+    };
+    let text = match on_disk {
+        Some(mut merged) => {
+            for key in keys {
+                match values.get(&key) {
+                    Some(value) => merged.insert(key, value.clone()),
+                    None => merged.remove(&key),
+                };
+            }
+            text_of(&merged)
+        }
+        None => text_of(values),
+    };
+    save(&text)?;
+    unsaved.clear();
+    Ok(())
+}
+
+fn save_logged<'a>(values: &BTreeMap<String, Value>, changed: impl IntoIterator<Item = &'a str> + Clone) {
+    if let Err(err) = save_changed(values, changed.clone()) {
+        UNSAVED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .extend(changed.into_iter().map(str::to_owned));
         if disk() == Disk::Kept && SAVE_REFUSED.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -332,9 +395,8 @@ pub(super) fn update(key: &str, change: impl FnOnce(Option<&Value>) -> Option<Va
         return;
     }
     values.insert(key.to_owned(), value);
-    let text = text_of(&values);
     drop(values);
-    save_logged(&text);
+    with_read(|values| save_logged(values, [key]));
     drop(writer);
     notify(key);
 }
@@ -345,9 +407,8 @@ pub fn remove(key: &str) {
     if values.remove(key).is_none() {
         return;
     }
-    let text = text_of(&values);
     drop(values);
-    save_logged(&text);
+    with_read(|values| save_logged(values, [key]));
     drop(writer);
     notify(key);
 }
@@ -363,9 +424,8 @@ pub fn write_quiet(key: &str, value: Option<Value>) {
         Some(value) => values.insert(key.to_owned(), value),
         None => values.remove(key),
     };
-    let text = text_of(&values);
     drop(values);
-    save_logged(&text);
+    with_read(|values| save_logged(values, [key]));
 }
 
 pub fn on_change(listener: fn(&str)) {
@@ -424,7 +484,7 @@ pub fn import<K: AsRef<str>>(json: &Value, keys: impl IntoIterator<Item = (K, Li
     if changed.is_empty() {
         return Ok(fitting);
     }
-    save(&text_of(&values))?;
+    save_changed(&values, changed.iter().map(AsRef::as_ref))?;
     if let Ok(mut stored) = store().write() {
         *stored = values;
     }
@@ -469,9 +529,8 @@ pub fn toggle(key: &str) -> bool {
     let current = values.get(key).and_then(Value::as_bool).unwrap_or(default);
     let now = !current;
     values.insert(key.to_owned(), Value::Bool(now));
-    let text = text_of(&values);
     drop(values);
-    save_logged(&text);
+    with_read(|values| save_logged(values, [key]));
     drop(writer);
     notify(key);
     now
@@ -641,6 +700,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_save_keeps_what_another_discord_wrote_meanwhile() {
+        let home = Home::new("two-discords");
+        put("plugins.TestShared.mine", Value::from(1));
+        put("plugins.TestShared.gone", Value::from(1));
+        let file = home.join("settings").join("settings.json");
+        let mut other: BTreeMap<String, Value> = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        other.insert("plugins.TestShared.theirs".to_owned(), Value::from(2));
+        fs::write(&file, text_of(&other)).unwrap();
+
+        put("plugins.TestShared.mine", Value::from(3));
+        remove("plugins.TestShared.gone");
+
+        let saved = load();
+        assert_eq!(saved["plugins.TestShared.mine"], 3);
+        assert_eq!(saved["plugins.TestShared.theirs"], 2);
+        assert!(!saved.contains_key("plugins.TestShared.gone"));
+    }
+
+    #[test]
+    fn only_one_writer_holds_the_files() {
+        let home = Home::new("held-files");
+        let held = hold_files(&home).unwrap();
+        assert!(hold_files(&home).is_none());
+        drop(held);
+        assert!(hold_files(&home).is_some());
+    }
+
+    #[test]
+    fn a_change_that_could_not_be_saved_goes_out_with_the_next_one() {
+        let home = Home::new("late-save");
+        put("plugins.TestLate.first", Value::from(1));
+        let blocked = home.join("settings").join("settings.json.tmp");
+        fs::create_dir_all(&blocked).unwrap();
+        put("plugins.TestLate.first", Value::from(2));
+        assert_eq!(load()["plugins.TestLate.first"], 1);
+        fs::remove_dir(&blocked).unwrap();
+        put("plugins.TestLate.second", Value::from(1));
+        assert_eq!(load()["plugins.TestLate.first"], 2);
+    }
+
+    #[test]
     fn toggle_persists_and_reloads() {
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
@@ -725,6 +825,27 @@ pub(crate) mod tests {
             r#"{"other":1}"#
         );
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_settings_file_that_is_locked_for_a_moment_is_still_read() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let home = Home::new("briefly-locked");
+        let file = home.join("settings").join("settings.json");
+        fs::create_dir_all(dir()).unwrap();
+        fs::write(&file, r#"{"keep":true}"#).unwrap();
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(held);
+        });
+        let loaded = load();
+        release.join().unwrap();
+        let state = disk();
+        mark(Disk::Known);
+        assert_eq!(loaded.get("keep"), Some(&Value::Bool(true)));
+        assert!(state == Disk::Known);
     }
 
     #[test]
