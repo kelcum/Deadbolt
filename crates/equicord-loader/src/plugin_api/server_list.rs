@@ -152,6 +152,7 @@ fn list(image: &Image) -> Result<List, String> {
     let items = match loads[..] {
         [(items, true), ..] => items,
         [(items, false), (len, _)] if len == items + 8 => items,
+        [(len, false), (items, false)] if len == items + 8 => items,
         _ => return Err("list items not read".to_owned()),
     };
 

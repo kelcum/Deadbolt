@@ -15,14 +15,19 @@ static BOOST_GOAL: OnceLock<usize> = OnceLock::new();
 // Require the skip branch to span that key but not the following actions divider.
 fn boost_goal(image: &Image) -> Option<usize> {
     let mut sites = Vec::new();
-    for label in image.find(b"boost-goaldivider-actions") {
+    let dividers: Vec<usize> = image
+        .find(b"divider-actions")
+        .into_iter()
+        .flat_map(|label| image.lea_refs(label))
+        .collect();
+    for label in image.find(b"boost-goal") {
         for key in image.lea_refs(label) {
             let Some(start) = image.function_start(key) else {
                 continue;
             };
-            let Some(divider) = image
-                .lea_refs(label + b"boost-goal".len())
-                .into_iter()
+            let Some(divider) = dividers
+                .iter()
+                .copied()
                 .filter(|&at| at > key && image.function_start(at) == Some(start))
                 .min()
             else {
@@ -476,4 +481,19 @@ unsafe extern "C-unwind" fn name_preferences(out: *mut u8, app: usize) -> *mut u
         unsafe { out.add(field).write(0) };
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::utils::image::testing::load;
+
+    #[test]
+    fn locates_the_boost_goal_check() {
+        let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let site = super::boost_goal(&image).unwrap();
+        assert_eq!(image.read(site, 1), Some(&[1u8][..]));
+        println!("boost goal: {:#x}", site - image.base);
+    }
 }
