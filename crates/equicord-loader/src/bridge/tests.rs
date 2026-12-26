@@ -12521,6 +12521,97 @@ fn deadbolt_menus_and_alerts() {
 }
 
 #[test]
+fn chat_shortcuts_tell_the_message_box_from_other_text_fields() {
+    static OPENED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+    static DRAFTS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+    let mut rig = Rig::new();
+    plugins::natives::register("openChannel", |args| {
+        OPENED.lock().unwrap().push(args[0].clone());
+        Ok(Value::Bool(true))
+    });
+    plugins::natives::register("getDraft", |_| Ok(json!("")));
+    plugins::natives::register("setDraft", |args| {
+        DRAFTS.lock().unwrap().push(args[0].clone());
+        Ok(Value::Null)
+    });
+    crate::api::state::ingest("READY", r#"{"user":{"id":"5","username":"me"},"users":[]}"#);
+    crate::api::state::ingest(
+        "GUILD_CREATE",
+        r#"{"id":"50","name":"Attilan","owner_id":"5","roles":[],"channels":[{"id":"175928847299117151","type":0,"name":"general"},{"id":"175928847299117153","type":0,"name":"other"}]}"#,
+    );
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"175928847299117099","channel_id":"175928847299117153","guild_id":"50","type":0,"content":"sent before","author":{"id":"5","username":"me"}}"#,
+    );
+    crate::plugin_api::extensions::record_active_channel(175928847299117153);
+    rig.builtin("SentHistory");
+    rig.builtin("BackForward");
+    rig.pump();
+    for channel in ["175928847299117151", "175928847299117153"] {
+        rig.after(
+            "equicord:channel-select",
+            &json!({ "channelId": channel, "guildId": "50" }).to_string(),
+        );
+    }
+    let mut dropped = |key: &str, text: Value, chat: Value| {
+        let data = json!({
+            "key": key, "keyChar": null, "ctrl": false, "alt": true, "shift": false, "meta": false, "repeat": false,
+            "textInputFocused": text, "chatInputFocused": chat
+        });
+        matches!(rig.before("equicord:keydown", &data.to_string()), Some(Verdict::Drop))
+    };
+    for key in ["up", "left"] {
+        assert!(!dropped(key, json!(true), json!(false)), "{key} in another text field");
+    }
+    assert!(!dropped("up", json!(false), json!(false)));
+    assert!(DRAFTS.lock().unwrap().is_empty() && OPENED.lock().unwrap().is_empty());
+    assert!(dropped("up", json!(true), json!(true)));
+    assert!(dropped("up", json!(true), Value::Null));
+    assert!(dropped("left", json!(true), json!(true)));
+    assert_eq!(DRAFTS.lock().unwrap()[0], "sent before");
+    assert_eq!(*OPENED.lock().unwrap(), [json!("175928847299117151")]);
+}
+
+#[test]
+fn back_and_forward_return_to_the_friends_page() {
+    static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut rig = Rig::new();
+    plugins::natives::register("openChannel", |args| {
+        OPENED
+            .lock()
+            .unwrap()
+            .push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Bool(true))
+    });
+    plugins::natives::register("openFriends", |_| {
+        OPENED.lock().unwrap().push("friends".to_owned());
+        Ok(Value::Bool(true))
+    });
+    crate::api::state::ingest(
+        "GUILD_CREATE",
+        r#"{"id":"50","name":"Attilan","owner_id":"5","roles":[],"channels":[{"id":"51","type":0,"name":"general"},{"id":"53","type":0,"name":"other"}]}"#,
+    );
+    rig.builtin("BackForward");
+    rig.pump();
+    let select = |id: &str| json!({ "channelId": id, "guildId": "50" }).to_string();
+    rig.after("equicord:channel-select", &select("51"));
+    rig.after("equicord:friends-open", "{}");
+    rig.after("equicord:friends-open", "{}");
+    rig.after("equicord:channel-select", &select("53"));
+    for (button, event, data) in [
+        (3, "equicord:friends-open", "{}".to_owned()),
+        (3, "equicord:channel-select", select("51")),
+        (4, "equicord:friends-open", "{}".to_owned()),
+        (4, "equicord:channel-select", select("53")),
+    ] {
+        let press = json!({ "button": button, "buttons": 0 }).to_string();
+        assert!(matches!(rig.before("equicord:mouseup", &press), Some(Verdict::Drop)));
+        rig.after(event, &data);
+    }
+    assert_eq!(*OPENED.lock().unwrap(), ["friends", "51", "friends", "53"]);
+}
+
+#[test]
 fn deadbolt_profiles_history_and_navigation() {
     static OPENED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
     let mut rig = Rig::new();

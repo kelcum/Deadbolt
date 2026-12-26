@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::api::{gateway, state};
 use crate::patches::locate::functions_referencing;
+use crate::patches::middle_click_tweaks::focus_offsets;
 use crate::patches::open_channel::{self, Vtable};
 use crate::plugin_api::{extensions, notifications};
 use crate::plugins::natives;
@@ -69,6 +70,7 @@ struct Job {
 
 static FIELDS: OnceLock<Fields> = OnceLock::new();
 static EDITS: OnceLock<Edits> = OnceLock::new();
+static FOCUS: OnceLock<usize> = OnceLock::new();
 static DRAFTS: LazyLock<Mutex<HashMap<u64, Draft>>> = LazyLock::new(Mutex::default);
 static PANES: LazyLock<Mutex<HashMap<u64, Pane>>> = LazyLock::new(Mutex::default);
 static WAITING: AtomicUsize = AtomicUsize::new(0);
@@ -250,6 +252,75 @@ fn locate_edits(image: &Image, text: usize) -> Result<Edits, String> {
         ));
     }
     Ok(edits)
+}
+
+fn locate_focus(image: &Image, window_focus: usize) -> Result<usize, String> {
+    let compares_focus = |function: usize| {
+        let Some((start, end)) = image.function_bounds(function) else {
+            return false;
+        };
+        let reads: Vec<usize> = iced_x86::Decoder::with_ip(
+            64,
+            image.read(start, end - start).unwrap_or_default(),
+            start as u64,
+            iced_x86::DecoderOptions::NONE,
+        )
+        .into_iter()
+        .filter(|insn| insn.op1_kind() == iced_x86::OpKind::Memory && insn.memory_size().size() == 4)
+        .map(|insn| insn.memory_displacement64() as usize)
+        .collect();
+        reads == [0, 4, window_focus, window_focus + 4]
+    };
+    let mut found: Vec<usize> = image
+        .functions_at_column(b"rich_text/state.rs", 31)
+        .into_iter()
+        .filter_map(|(start, end)| {
+            flow::walk(image, start, end, |insn, state| {
+                let Op::Call(target) = insn.op else {
+                    return ControlFlow::Continue(());
+                };
+                ControlFlow::Break(match (target, state.argument(0), state.argument(1)) {
+                    (
+                        Target::Direct(target),
+                        flow::Value::Offset {
+                            from: Holder::Argument(0),
+                            offset,
+                        },
+                        flow::Value::Argument(1),
+                    ) if compares_focus(target) => Some(offset as usize),
+                    _ => None,
+                })
+            })?
+        })
+        .collect();
+    found.dedup();
+    let [focus] = found[..] else {
+        return Err(format!("editor focus handle not unique ({} matches)", found.len()));
+    };
+    Ok(focus)
+}
+
+/// Whether the focused id is a chat input's, None when the editor's focus handle was not found.
+///
+/// # Safety
+///
+/// `app` is the App, on the main thread.
+pub(crate) unsafe fn has_focus(app: *mut c_void, focused: [u32; 2]) -> Option<bool> {
+    let (fields, focus) = (FIELDS.get()?, FOCUS.get()?);
+    let panes: Vec<u64> = PANES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .keys()
+        .copied()
+        .collect();
+    Some(panes.into_iter().any(|id| {
+        // SAFETY: the caller's promise. The lookup returns null for a released or leased editor, and a live one keeps
+        // its FocusId at the located offset, generation first like the window's.
+        unsafe {
+            let state = editor_state(fields, app as usize, id);
+            !state.is_null() && state.add(*focus).cast::<[u32; 2]>().read_unaligned() == focused
+        }
+    }))
 }
 
 /// # Safety
@@ -498,8 +569,12 @@ pub fn install(image: &Image) -> String {
         (Ok(_), None) => "no edits, update_entity was not found".to_owned(),
         (Err(error), _) => format!("no edits, {error}"),
     };
+    let focus = match focus_offsets(image).and_then(|offsets| locate_focus(image, offsets.window)) {
+        Ok(focus) => format!("focus at +{:#x}", FOCUS.get_or_init(|| focus)),
+        Err(error) => format!("no chat input focus, {error}"),
+    };
     format!(
-        "composer: reads the editor at pane+{:#x}, text at +{:#x}, {edits}",
+        "composer: reads the editor at pane+{:#x}, text at +{:#x}, {focus}, {edits}",
         fields.editor, fields.text
     )
 }
@@ -549,6 +624,10 @@ mod tests {
             pins.pin("editor_marked_tag_offset", Offset(edits.marked_tag));
             pins.pin("editor_marked_offset", Offset(edits.marked));
             pins.pin("editor_selection_offset", Offset(edits.selection));
+            let focus = super::focus_offsets(&image)
+                .and_then(|offsets| super::locate_focus(&image, offsets.window))
+                .unwrap_or_else(|error| panic!("{variable}: {error}"));
+            pins.pin("editor_focus_offset", Offset(focus));
         }
     }
 }
