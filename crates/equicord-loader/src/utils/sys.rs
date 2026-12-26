@@ -16,6 +16,8 @@ mod imp {
     const MEM_COMMIT_RESERVE: u32 = 0x3000;
     const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 
+    static WRITE_CODE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     pub fn host_image() -> Option<(usize, usize)> {
         // SAFETY: a null name asks for the process's own executable.
         let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
@@ -50,6 +52,7 @@ mod imp {
     /// `addr..addr + bytes.len()` must be mapped code.
     #[must_use]
     pub unsafe fn write_code(addr: usize, bytes: &[u8]) -> bool {
+        let _guard = WRITE_CODE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut old = 0u32;
         if VirtualProtect(addr as *const c_void, bytes.len(), PAGE_EXECUTE_READWRITE, &mut old) == 0 {
             return false;
@@ -546,6 +549,26 @@ pub fn is_plausible_ptr(addr: usize) -> bool {
 #[cfg(test)]
 mod pointer_tests {
     use super::is_plausible_ptr;
+
+    #[cfg(windows)]
+    #[test]
+    fn two_threads_can_write_code_on_the_same_page() {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn VirtualProtect(addr: *const std::ffi::c_void, size: usize, new: u32, old: *mut u32) -> i32;
+        }
+        let page = super::alloc_exec(0x1000);
+        assert_ne!(unsafe { VirtualProtect(page as _, 0x1000, 0x20, &mut 0) }, 0);
+        std::thread::scope(|scope| {
+            for at in [page, page + 0x800] {
+                scope.spawn(move || {
+                    for byte in 0..20_000usize {
+                        assert!(unsafe { super::write_code(at, &[byte as u8]) });
+                    }
+                });
+            }
+        });
+    }
 
     #[test]
     fn takes_aligned_user_space_addresses_and_refuses_the_rest() {
