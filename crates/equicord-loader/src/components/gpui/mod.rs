@@ -1708,14 +1708,19 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
     if button_scale >= builders.button_size {
         return Err("forum reaction button size outside its buffer".to_owned());
     }
-    // The add payment, invite auth, and register submit buttons are full width Mana buttons.
-    let mut wide: Vec<usize> = [&b"subs-add-payment"[..], b"invite-auth-submit", b"register-submit"]
-        .into_iter()
-        .flat_map(|id| image.find(id))
-        .flat_map(|at| image.lea_refs(at))
-        .filter_map(button_byte_store)
-        .filter(|&at| at < builders.button_size && at != button_scale)
-        .collect();
+    // The add payment, invite auth, register submit and gift claim buttons are full width Mana buttons.
+    let mut wide: Vec<usize> = [
+        &b"subs-add-payment"[..],
+        b"invite-auth-submit",
+        b"register-submit",
+        b"game-shop-gift-claim",
+    ]
+    .into_iter()
+    .flat_map(|id| image.find(id))
+    .flat_map(|at| image.lea_refs(at))
+    .filter_map(button_byte_store)
+    .filter(|&at| at < builders.button_size && at != button_scale)
+    .collect();
     wide.sort_unstable();
     wide.dedup();
     let button_wide = match wide[..] {

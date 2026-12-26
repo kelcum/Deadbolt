@@ -40,7 +40,7 @@ pub(crate) fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<us
         .collect()
 }
 
-pub(super) fn x86_code(image: &Image, start: usize, end: usize) -> Vec<Instruction> {
+pub(crate) fn x86_code(image: &Image, start: usize, end: usize) -> Vec<Instruction> {
     let Some(bytes) = end.checked_sub(start).and_then(|len| image.read(start, len)) else {
         return Vec::new();
     };

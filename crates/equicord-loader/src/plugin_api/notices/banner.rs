@@ -1,7 +1,11 @@
 use std::collections::BTreeSet;
+use std::mem::offset_of;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use iced_x86::{Code, Instruction, Mnemonic, OpKind, Register};
+
 use crate::components::gpui::{self, Div, Gpui};
+use crate::patches::locate::x86_code;
 use crate::utils::arguments;
 use crate::utils::image::Image;
 
@@ -28,7 +32,15 @@ fn entry(image: &Image) -> Result<usize, String> {
             .filter_map(|site| image.function_start(site))
             .collect::<BTreeSet<_>>()
     });
-    let renders: Vec<usize> = banner_status.intersection(&notice_tick).copied().collect();
+    let mut renders: Vec<usize> = banner_status.intersection(&notice_tick).copied().collect();
+    if renders.is_empty() {
+        renders = image
+            .functions_at_column(b"discord-desktop-shell-view/src/ui/frame_notices.rs", 15)
+            .into_iter()
+            .filter(|&(start, end)| returns_shown_flag(image, start, end))
+            .map(|(start, _)| start)
+            .collect();
+    }
     let [render] = renders[..] else {
         return Err(format!("frame notices renderer not unique ({} matches)", renders.len()));
     };
@@ -36,6 +48,36 @@ fn entry(image: &Image) -> Result<usize, String> {
         arguments::forwards(image, render, 3).map_err(|refusal| refusal.describe("the frame notices hook"))?;
     }
     Ok(render)
+}
+
+fn returns_shown_flag(image: &Image, start: usize, end: usize) -> bool {
+    if image.arm64 {
+        return false;
+    }
+    let stores = |ins: &Instruction, offset: usize| {
+        ins.op0_kind() == OpKind::Memory
+            && ins.memory_index() == Register::None
+            && ins.memory_displacement64() as usize == offset
+    };
+    x86_code(image, start, end).windows(5).any(|ops| {
+        let [test, len, load, items, shown] = ops else {
+            return false;
+        };
+        let out = len.memory_base();
+        test.code() == Code::Test_rm64_r64
+            && test.op0_register() == test.op1_register()
+            && len.code() == Code::Mov_rm64_r64
+            && len.op1_register() == test.op0_register()
+            && stores(len, offset_of!(FrameNotices, len))
+            && load.code() == Code::Movups_xmm_xmmm128
+            && items.code() == Code::Movups_xmmm128_xmm
+            && items.op1_register() == load.op0_register()
+            && items.memory_base() == out
+            && stores(items, offset_of!(FrameNotices, cap))
+            && shown.mnemonic() == Mnemonic::Setne
+            && shown.memory_base() == out
+            && stores(shown, offset_of!(FrameNotices, shown))
+    })
 }
 
 const NOTICE_ACTION_ID: &str = "equicord-notice-action";
