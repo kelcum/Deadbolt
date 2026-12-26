@@ -11,15 +11,16 @@ use crate::utils::image::Image;
 use crate::utils::ops::{Cond, Op};
 
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
+static WORDS: AtomicUsize = AtomicUsize::new(0);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Captures {
     visible: *const u8,
-    rest: [MaybeUninit<usize>; 7],
+    rest: [MaybeUninit<usize>; 8],
 }
 
-fn locate(image: &Image) -> Result<usize, String> {
+fn locate(image: &Image) -> Result<(usize, usize), String> {
     let refs: Vec<_> = image
         .find(b"poll-vote-count")
         .into_iter()
@@ -79,7 +80,7 @@ fn locate(image: &Image) -> Result<usize, String> {
                             )
                     });
             }
-            Op::Call(_) => return ControlFlow::Break(guard && !fields.contains(&false)),
+            Op::Call(_) => return ControlFlow::Break(guard && !fields[..8].contains(&false)),
             _ => {}
         }
         ControlFlow::Continue(())
@@ -87,7 +88,7 @@ fn locate(image: &Image) -> Result<usize, String> {
     if valid != Some(true) {
         return Err("unrecognized vote count visibility guard or captures".into());
     }
-    Ok(count)
+    Ok((count, 8 + usize::from(fields[8])))
 }
 
 extern "C-unwind" fn render(parent: usize, captures: *const Captures) -> usize {
@@ -97,17 +98,26 @@ extern "C-unwind" fn render(parent: usize, captures: *const Captures) -> usize {
     if captures.is_null() || !settings_model::get_or("plugins.BetterPollDetails.enabled", false) {
         return original(parent, captures);
     }
-    // SAFETY: locate checks the renderer reads all eight words before its first call.
-    let mut local = unsafe { *captures };
+    let mut local = Captures {
+        visible: &1,
+        rest: [MaybeUninit::uninit(); 8],
+    };
+    // SAFETY: locate counts the words the renderer reads before its first call.
+    unsafe {
+        captures
+            .cast::<MaybeUninit<usize>>()
+            .copy_to_nonoverlapping((&raw mut local).cast(), WORDS.load(Ordering::Relaxed));
+    }
     local.visible = &1;
     original(parent, &local)
 }
 
 pub fn install(image: &Image) -> String {
-    let target = match locate(image) {
-        Ok(target) => target,
+    let (target, words) = match locate(image) {
+        Ok(found) => found,
         Err(err) => return format!("BetterPollDetails: {err}"),
     };
+    WORDS.store(words, Ordering::Relaxed);
     // SAFETY: locate checks the entry, arguments and visibility guard before installing.
     if let Err(err) = unsafe { Hook::install(target, render as *const () as usize, &TRAMPOLINE) } {
         return format!("BetterPollDetails: {err}");
@@ -128,7 +138,7 @@ mod tests {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
-            let count = locate(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let (count, _) = locate(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
             let mut pins = Pins::open(&image, "better_poll_details");
             pins.address("render", count);
         }
