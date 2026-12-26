@@ -30,8 +30,6 @@ use crate::utils::ops::{self, Compared, Flags, Mem, Op, Operand, Target};
 const ENTRY_LIMIT: usize = 0x400;
 const ITEM_OFFSET: usize = 0x20;
 const SUBMENU_ITEM_OFFSET: usize = 0x30;
-const ITEM_LABEL_OFFSET: usize = 0x90;
-const ITEM_ID_OFFSET: usize = 0xa8;
 const ITEM_ICON_NAME_TAG: u64 = 5;
 const ITEM_LEADING_ICON_OFFSET: usize = 0x8;
 const MAX_INJECTED_ITEMS: usize = 64;
@@ -114,6 +112,8 @@ static CHAT_MSG_MENU_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static GROW_ONE: AtomicUsize = AtomicUsize::new(0);
 static MENU_ITEM_NEW: AtomicUsize = AtomicUsize::new(0);
 static ENTRY_STRIDE: AtomicUsize = AtomicUsize::new(0);
+static ITEM_LABEL_OFFSET: AtomicUsize = AtomicUsize::new(0x90);
+static ITEM_KIND_OFFSET: AtomicUsize = AtomicUsize::new(0x1e0);
 static HARVESTED_CLOCK_ICON: AtomicU16 = AtomicU16::new(0xffff);
 /// Dynamically harvested `(offset << 8) | byte_value` for Phoenix's red Danger menu item flag
 /// (diffed from live native `"Report Message"` / `"Delete Message"` / `"Leave Server"` items).
@@ -182,8 +182,8 @@ impl MenuChild {
                 _ => None,
             };
             (
-                item.and_then(|item| read_shared_string(item.add(ITEM_ID_OFFSET))),
-                item.and_then(|item| read_shared_string(item.add(ITEM_LABEL_OFFSET))),
+                item.and_then(|item| read_shared_string(item.add(item_id_offset()))),
+                item.and_then(|item| read_shared_string(item.add(item_label_offset()))),
             )
         };
         MenuChild { id, label, entry }
@@ -419,7 +419,7 @@ fn js_patch_menu(
                     // SAFETY: the label is a SharedString the row owns. Phoenix frees the new one with the row. The
                     // old one gives up its count unless it is the last, which is leaked as there is no free here.
                     unsafe {
-                        let at = entry.0.as_mut_ptr().add(item + ITEM_LABEL_OFFSET);
+                        let at = entry.0.as_mut_ptr().add(item + item_label_offset());
                         let [tag, arc, _] = at.cast::<[usize; 3]>().read_unaligned();
                         if tag as u8 == crate::api::ARC_TAG {
                             let _ = AtomicUsize::from_ptr(arc as *mut usize).try_update(
@@ -477,6 +477,14 @@ struct RawVecMenuEntry {
 #[derive(Clone, Copy)]
 #[repr(C, align(8))]
 struct MenuEntry([u8; ENTRY_LIMIT]);
+
+fn item_label_offset() -> usize {
+    ITEM_LABEL_OFFSET.load(Ordering::Relaxed)
+}
+
+fn item_id_offset() -> usize {
+    item_label_offset() + size_of::<SharedString>()
+}
 
 unsafe extern "C" fn noop_drop(_: *mut c_void) {}
 
@@ -1036,7 +1044,7 @@ unsafe fn read_slice_labels(ptr: *const u8, len: usize) -> Vec<String> {
             _ => None,
         };
         if let Some(off) = item_offset {
-            let label_ptr = unsafe { entry.add(off + ITEM_LABEL_OFFSET) };
+            let label_ptr = unsafe { entry.add(off + item_label_offset()) };
             if let Some(label) = unsafe { read_shared_string(label_ptr) } {
                 labels.push(label);
             }
@@ -1242,9 +1250,9 @@ unsafe fn build_menu_item(item_new: usize, label: &str, meta: &serde_json::Value
         if encoded != 0 {
             let off = encoded >> 8;
             let val = (encoded & 0xff) as u8;
-            let item_size = ENTRY_STRIDE.load(Ordering::Relaxed) - SUBMENU_ITEM_OFFSET;
-            if (item_size - 0x10..item_size).contains(&off) {
-                // SAFETY: `item_buf` points to an initialized MenuItem of `item_size` bytes and `(off, val)`
+            let tail = ITEM_KIND_OFFSET.load(Ordering::Relaxed);
+            if (tail..tail + 0x10).contains(&off) {
+                // SAFETY: `item_buf` points to an initialized MenuItem that holds its tail, and `(off, val)`
                 // was harvested directly from a live native Danger item (e.g. Report/Delete Message).
                 unsafe { item_buf.add(off).write(val) };
             }
@@ -1491,7 +1499,7 @@ fn find_entry_index_by_labels(entries: &[MenuEntry], needles: &[&str], last: boo
             _ => None,
         };
         let Some(off) = item_offset else { continue };
-        let Some(label) = (unsafe { read_shared_string(ptr.add(off + ITEM_LABEL_OFFSET)) }) else {
+        let Some(label) = (unsafe { read_shared_string(ptr.add(off + item_label_offset())) }) else {
             continue;
         };
         if needles.iter().any(|n| label.eq_ignore_ascii_case(n)) {
@@ -1541,7 +1549,7 @@ fn harvest_native_styles(entries: &[MenuEntry]) {
     if !need_clock && !need_danger {
         return;
     }
-    let tail_at = ENTRY_STRIDE.load(Ordering::Relaxed) - SUBMENU_ITEM_OFFSET - 0x10;
+    let tail_at = ITEM_KIND_OFFSET.load(Ordering::Relaxed);
     let mut normal_tail: Option<[u8; 16]> = None;
     let mut danger_tail: Option<[u8; 16]> = None;
     for entry in entries {
@@ -1553,7 +1561,7 @@ fn harvest_native_styles(entries: &[MenuEntry]) {
             _ => None,
         };
         let Some(off) = off else { continue };
-        let Some(label) = (unsafe { read_shared_string(ptr.add(off + ITEM_LABEL_OFFSET)) }) else {
+        let Some(label) = (unsafe { read_shared_string(ptr.add(off + item_label_offset())) }) else {
             continue;
         };
         if need_clock
@@ -1620,7 +1628,7 @@ fn strip_menu_entries(entries: &mut Vec<MenuEntry>, remove_labels: &[&str], stri
             _ => None,
         };
         if let Some(off) = off
-            && let Some(label) = unsafe { read_shared_string(ptr.add(off + ITEM_LABEL_OFFSET)) }
+            && let Some(label) = unsafe { read_shared_string(ptr.add(off + item_label_offset())) }
             && remove_labels.iter().any(|r| label.eq_ignore_ascii_case(r))
         {
             continue;
@@ -2599,9 +2607,61 @@ fn grow_one_x86(image: &Image, calls: impl Iterator<Item = (usize, usize)>) -> O
         })
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+struct Rows86 {
+    grow_one: usize,
+    menu_item_new: usize,
+    entry_size: usize,
+    label: usize,
+    kind: usize,
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn item_layout(image: &Image, menu_item_new: usize, item_size: usize) -> Result<(usize, usize), String> {
+    let (mut label, mut kind, mut checked, mut empty) = (None, None, None, HashSet::new());
+    flow::walk(image, menu_item_new, menu_item_new + 0x100, |insn, state| {
+        if insn.op == Op::Return {
+            return ControlFlow::Break(());
+        }
+        if let Op::Store { src, mem, size, .. } = insn.op
+            && mem.base.is_some_and(|base| state.value(base) == Value::Argument(0))
+        {
+            let at = mem.offset as usize;
+            match (state.operand(src), size) {
+                (
+                    Value::Loaded {
+                        from: Holder::Argument(1),
+                        offset: 0x10,
+                        ..
+                    },
+                    8,
+                ) => label = at.checked_sub(0x10),
+                (Value::Argument(2), 1) => kind = Some(at),
+                (Value::Argument(3), 1) => checked = Some(at),
+                (Value::Constant(value), 1) if value as u8 == 0xff => {
+                    empty.insert(at);
+                }
+                _ => {}
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    label
+        .zip(kind)
+        .filter(|&(label, kind)| {
+            let id = label + size_of::<SharedString>();
+            empty.contains(&id)
+                && checked == Some(kind + 1)
+                && (id + size_of::<SharedString>()..=item_size - 0x10).contains(&kind)
+        })
+        .ok_or_else(|| {
+            format!("MenuItem::new at {menu_item_new:#x} does not set its check byte (label {label:x?}, kind {kind:x?}, check {checked:x?})")
+        })
+}
+
 // A message menu row looks up its label, then builds the row, whose first call is `MenuItem::new`.
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
-fn locate_rows_x86(image: &Image, message: usize) -> Result<(usize, usize, usize), String> {
+fn locate_rows_x86(image: &Image, message: usize) -> Result<Rows86, String> {
     let (grow_one, entry_size) = grow_one_x86(image, image.branches_of(message, OUTSIDE_CODE_CALLS).into_iter())
         .ok_or("no Vec<MenuEntry>::grow_one in the message menu")?;
     if !(SUBMENU_ITEM_OFFSET + 0x10..=ENTRY_LIMIT).contains(&entry_size) {
@@ -2625,30 +2685,22 @@ fn locate_rows_x86(image: &Image, message: usize) -> Result<(usize, usize, usize
                 .map(|(_, row)| row)
         })
         .collect();
-    let menu_item_new = choose(rows, Survivors::Agree, |row| {
+    let (menu_item_new, label, kind) = choose(rows, Survivors::Agree, |row| {
         let &(_, menu_item_new) = image
             .branches_of(row, OUTSIDE_CODE_CALLS)
             .first()
             .ok_or_else(|| format!("the row at {row:#x} calls nothing"))?;
-        let stores_check = image.read(menu_item_new, 0x60).is_some_and(|code| {
-            Decoder::with_ip(64, code, menu_item_new as u64, DecoderOptions::NONE)
-                .into_iter()
-                .any(|ins| {
-                    ins.mnemonic() == Mnemonic::Mov
-                        && ins.op0_kind() == OpKind::Memory
-                        && ins.memory_size() == MemorySize::UInt8
-                        && ins.memory_displacement64() as usize == entry_size - SUBMENU_ITEM_OFFSET - 0x10
-                })
-        });
-        if !stores_check {
-            return Err(format!(
-                "MenuItem::new at {menu_item_new:#x} does not set its check byte"
-            ));
-        }
-        Ok(menu_item_new)
+        item_layout(image, menu_item_new, entry_size - SUBMENU_ITEM_OFFSET)
+            .map(|(label, kind)| (menu_item_new, label, kind))
     })
     .named("MenuItem::new")?;
-    Ok((grow_one, menu_item_new, entry_size))
+    Ok(Rows86 {
+        grow_one,
+        menu_item_new,
+        entry_size,
+        label,
+        kind,
+    })
 }
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
@@ -3419,6 +3471,7 @@ pub fn install(image: &Image) -> String {
     GROW_ONE.store(targets.grow_one, Ordering::Relaxed);
     MENU_ITEM_NEW.store(targets.menu_item_new, Ordering::Relaxed);
     ENTRY_STRIDE.store(targets.entry_size, Ordering::Relaxed);
+    ITEM_KIND_OFFSET.store(targets.entry_size - SUBMENU_ITEM_OFFSET - 0x10, Ordering::Relaxed);
     // SAFETY: `targets.menu_from_entries` begins with 4 relocatable prologue instructions
     // and uses ARM64 ABI `(x0 = &mut Vec<MenuEntry>, x8 = sret Menu)`.
     let mut msg = match unsafe {
@@ -4169,13 +4222,21 @@ pub fn install(image: &Image) -> String {
         .1
         .clone()
         .and_then(|message| locate_rows_x86(image, message));
-    let (grow_one, menu_item_new, entry_size) = match rows {
+    let Rows86 {
+        grow_one,
+        menu_item_new,
+        entry_size,
+        label,
+        kind,
+    } = match rows {
         Ok(found) => found,
         Err(err) => return format!("context_menu: {err}"),
     };
     GROW_ONE.store(grow_one, Ordering::Relaxed);
     MENU_ITEM_NEW.store(menu_item_new, Ordering::Relaxed);
     ENTRY_STRIDE.store(entry_size, Ordering::Relaxed);
+    ITEM_LABEL_OFFSET.store(label, Ordering::Relaxed);
+    ITEM_KIND_OFFSET.store(kind, Ordering::Relaxed);
     let extend = builders[0]
         .1
         .clone()
@@ -4343,7 +4404,7 @@ mod tests {
     fn row(id: &str) -> MenuEntry {
         let mut entry = MenuEntry([0xff; ENTRY_LIMIT]);
         entry.0[0..8].copy_from_slice(&2u64.to_le_bytes());
-        let at = ITEM_OFFSET + ITEM_ID_OFFSET;
+        let at = ITEM_OFFSET + item_id_offset();
         entry.0[at] = id.len() as u8;
         entry.0[at + 1..at + 1 + id.len()].copy_from_slice(id.as_bytes());
         entry
@@ -4353,10 +4414,10 @@ mod tests {
     fn copy_id_rows_identify_only_one_subject_on_the_matching_menu() {
         let action = |label: &str, id: &'static str| {
             let mut entry = row("");
-            let at = ITEM_OFFSET + ITEM_LABEL_OFFSET;
+            let at = ITEM_OFFSET + item_label_offset();
             entry.0[at] = label.len() as u8;
             entry.0[at + 1..at + 1 + label.len()].copy_from_slice(label.as_bytes());
-            let at = ITEM_OFFSET + ITEM_ID_OFFSET;
+            let at = ITEM_OFFSET + item_id_offset();
             entry.0[at..at + 8].copy_from_slice(&24usize.to_ne_bytes());
             entry.0[at + 8..at + 16].copy_from_slice(&(id.as_ptr() as usize).to_ne_bytes());
             entry.0[at + 16..at + 24].copy_from_slice(&id.len().to_ne_bytes());
@@ -4749,8 +4810,12 @@ mod tests {
             }
             let message = builders[0].1.clone().unwrap();
             pins.pin("selection_offset", Offset(locate_selection(&image, message).unwrap()));
-            let (grow_one, menu_item_new, entry_size) =
-                locate_rows_x86(&image, message).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let Rows86 {
+                grow_one,
+                menu_item_new,
+                entry_size,
+                ..
+            } = locate_rows_x86(&image, message).unwrap_or_else(|err| panic!("{variable}: {err}"));
             pins.address("rows.grow_one", grow_one);
             pins.address("rows.menu_item_new", menu_item_new);
             for (i, callback) in locate_role_callbacks(&image, menu_item_new)
@@ -4845,7 +4910,7 @@ mod tests {
                 let message = locate_builders(&image)[0].1.clone().unwrap();
                 locate_rows_x86(&image, message)
                     .unwrap_or_else(|err| panic!("{variable}: {err}"))
-                    .0
+                    .grow_one
             };
             let (site, menu) = locate_textarea(&image, grow_one).unwrap_or_else(|err| panic!("{variable}: {err}"));
             let mut pins = Pins::open(&image, "text_area_menu");
