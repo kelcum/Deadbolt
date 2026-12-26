@@ -17,9 +17,10 @@ use std::sync::{Mutex, OnceLock};
 use crate::api::{settings_model, styles};
 use crate::components::gpui::{self, Gpui};
 use crate::plugin_api::notifications::card;
+use crate::utils::arguments;
 #[cfg(target_arch = "aarch64")]
 use crate::utils::arm64;
-use crate::utils::flow::{self, Value};
+use crate::utils::flow::{self, Holder, State, Value};
 use crate::utils::hook::Hook;
 #[cfg(windows)]
 use crate::utils::image::Bounded;
@@ -78,18 +79,71 @@ pub struct ManaTheme {
     pub secondary_tag: usize, // usize::MAX (-1) = None (Clone/Drop no-op)
     pub secondary_ptr: usize,
     pub extra: [u64; 2],
-    pub gradient_storage: [u8; 0x60],
-    pub gradient_tag: u8, // +0xa0: 2 = None
-    pub _pad_a1: [u8; 7],
-    pub saturation: f32, // +0xa8
-    pub flags: [u8; 12], // +0xac..+0xb8
-    pub base_theme: u8,  // +0xb8: 0=Ash, 1=Light, 2=Onyx, 3=Darker
-    pub _pad_b9: [u8; 7],
+    _rest: [u8; 0],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ManaLayout {
+    pub size: usize,
+    pub gradient_tag: usize,
+    pub base_theme: usize,
+    flags: Option<usize>,
+    saturation: usize,
+}
+
+const GRADIENT_NONE: u8 = 2;
+const MANA_LAYOUTS: [ManaLayout; 3] = [
+    ManaLayout {
+        size: 0xc0,
+        gradient_tag: 0xa0,
+        base_theme: 0xb8,
+        flags: None,
+        saturation: 0xa8,
+    },
+    ManaLayout {
+        size: 0xc8,
+        gradient_tag: 0xa0,
+        base_theme: 0xc0,
+        flags: None,
+        saturation: 0xb0,
+    },
+    ManaLayout {
+        size: 0xc8,
+        gradient_tag: 0xa8,
+        base_theme: 0xc1,
+        flags: Some(0x40),
+        saturation: 0xb8,
+    },
+];
+static MANA_LAYOUT: AtomicUsize = AtomicUsize::new(0);
+
+fn mana_layout() -> ManaLayout {
+    MANA_LAYOUTS[MANA_LAYOUT.load(Ordering::Relaxed)]
+}
+
+type ThemeState = ([u8; 8], [u8; 16]);
+
+unsafe fn base_theme(theme: *const ManaTheme) -> u8 {
+    unsafe { theme.cast::<u8>().add(mana_layout().base_theme).read() }
+}
+
+unsafe fn theme_state(theme: *const ManaTheme) -> ThemeState {
+    let layout = mana_layout();
+    let theme = theme.cast::<u8>();
+    let mut state = ThemeState::default();
+    unsafe {
+        if let Some(flags) = layout.flags {
+            state.0 = theme.add(flags).cast::<[u8; 8]>().read();
+        }
+        let len = layout.base_theme - layout.saturation;
+        core::ptr::copy_nonoverlapping(theme.add(layout.saturation), state.1.as_mut_ptr(), len);
+    }
+    state
 }
 
 const _: () = {
     assert!(core::mem::size_of::<MixSpec>() == 0x18);
-    assert!(core::mem::size_of::<ManaTheme>() == 0xc0);
+    assert!(core::mem::size_of::<ManaTheme>() == 0x40);
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -151,8 +205,7 @@ fn set_layout(layout: ThemeLayout) {
 struct ThemeKey {
     revision: u64,
     base: u8,
-    saturation: u32,
-    flags: [u8; 12],
+    state: ThemeState,
 }
 
 struct CachedTheme {
@@ -391,6 +444,69 @@ fn locate_wrapper(image: &Image, getter: usize) -> Result<Option<(usize, usize)>
         .filter(|&scopes| scopes != getter)
         .ok_or_else(|| format!("the ManaTheme wrapper at {wrapper:#x} does not read the theme scopes first"))?;
     Ok(Some((wrapper, scopes)))
+}
+
+fn scope_stride(image: &Image, wrapper: usize) -> Option<usize> {
+    let (start, end) = image.function_bounds(wrapper)?;
+    let mut strides: Vec<usize> = ops::code(image, start, end)
+        .into_iter()
+        .filter_map(|insn| match insn.op {
+            Op::Add { imm, .. } if (-0x400..=-0x100).contains(&imm) => Some(imm.unsigned_abs() as usize),
+            _ => None,
+        })
+        .collect();
+    strides.dedup();
+    let [stride] = strides[..] else { return None };
+    Some(stride)
+}
+
+pub fn locate_mana_layout(image: &Image, wrapper: usize) -> Result<usize, String> {
+    let abi = arguments::abi(image).map_err(|refusal| refusal.describe("the ManaTheme wrapper"))?;
+    let stride = scope_stride(image, wrapper).ok_or("the ManaTheme scope size is not clear")?;
+    let mut tags = BTreeSet::new();
+    let mut bases = BTreeSet::new();
+    let field = |value| match value {
+        Value::Loaded {
+            from: Holder::Returned(Some(from)),
+            offset,
+            size: 1,
+        } if from == wrapper => usize::try_from(offset).ok(),
+        _ => None,
+    };
+    for site in image.callers(wrapper) {
+        let mut state = State::entry(abi);
+        for insn in ops::code(image, site, site + 0x100) {
+            match insn.op {
+                Op::Call(_) if insn.at != site => {
+                    bases.extend(field(state.argument(0)));
+                    break;
+                }
+                Op::Jump(_) | Op::Return | Op::Trap => break,
+                _ => {}
+            }
+            if let Flags::Compared(Compared {
+                lhs,
+                rhs: Operand::Imm(2),
+                and: false,
+                size: 1,
+            }) = insn.flags
+            {
+                tags.extend(field(match lhs {
+                    Operand::Mem(mem) => state.load(mem, 0, 1),
+                    lhs => state.operand(lhs),
+                }));
+            }
+            state.step(image, &insn);
+        }
+    }
+    let tags: Vec<usize> = tags.difference(&bases).copied().collect();
+    let bases: Vec<usize> = bases.into_iter().collect();
+    MANA_LAYOUTS
+        .iter()
+        .position(|layout| layout.size * 2 == stride && tags == [layout.gradient_tag] && bases == [layout.base_theme])
+        .ok_or_else(|| {
+            format!("ManaTheme layout is new (scope {stride:#x}, gradient {tags:x?}, base theme {bases:x?})")
+        })
 }
 
 fn extract_palette_offset(image: &Image, (bs, be): (usize, usize)) -> Option<usize> {
@@ -860,33 +976,7 @@ fn rebuild_static(
     Some((custom_static, base_theme))
 }
 
-unsafe fn bytes_of<T: Copy>(value: &T) -> &[u8] {
-    // SAFETY: the caller passes a theme struct without padding, so every byte is initialized.
-    unsafe { core::slice::from_raw_parts((value as *const T).cast::<u8>(), core::mem::size_of::<T>()) }
-}
-
 // Phoenix may keep a tag 0 `&'static` from any theme we return, so nothing here is ever freed.
-unsafe fn leak_once<T: Copy>(leaked: &Leaked, value: T) -> &'static T {
-    // SAFETY: the caller passes a theme struct without padding.
-    let bytes = unsafe { bytes_of(&value) };
-    let mut hasher = DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    let key = hasher.finish();
-    let mut guard = leaked.lock().unwrap_or_else(|e| e.into_inner());
-    let map = guard.get_or_insert_with(HashMap::new);
-    if let Some(&at) = map.get(&key) {
-        // SAFETY: the caller keeps one `T` per map, and its entries are leaked and never freed.
-        let existing = unsafe { &*(at as *const T) };
-        // SAFETY: as above.
-        if unsafe { bytes_of(existing) } == bytes {
-            return existing;
-        }
-    }
-    let fresh: &'static T = Box::leak(Box::new(value));
-    map.insert(key, fresh as *const T as usize);
-    fresh
-}
-
 fn leak_words_once(leaked: &Leaked, words: Vec<u64>, byte_len: usize) -> *const u8 {
     let bytes = words_bytes(&words, byte_len);
     let mut hasher = DefaultHasher::new();
@@ -907,50 +997,45 @@ fn leak_words_once(leaked: &Leaked, words: Vec<u64>, byte_len: usize) -> *const 
     ptr
 }
 
-fn rebuild_theme(orig: *const ManaTheme, orig_is_light: bool) -> *mut ManaTheme {
+fn rebuild_theme(orig: *const ManaTheme) -> *const ManaTheme {
     let base_fn_addr = BASE_PALETTE_FOR_THEME.load(Ordering::Relaxed);
     if base_fn_addr == 0 {
-        return core::ptr::null_mut();
+        return core::ptr::null();
     }
     let layout = current_layout();
     // SAFETY: `base_palette_for_theme` returns a `&'static Palette` inside `StaticTheme` for `0..=3`.
     let base_palette_fn: unsafe extern "C" fn(u8) -> *const u8 = unsafe { core::mem::transmute(base_fn_addr) };
-    // SAFETY: `orig` is null or the live `&ManaTheme` returned by the trampoline.
-    let orig_base = unsafe { orig.as_ref() }.map_or(u8::from(orig_is_light), |o| o.base_theme);
+    // SAFETY: `orig` is the live `&ManaTheme` returned by the trampoline.
+    let (orig_base, (flags, tail)) = unsafe { (base_theme(orig), theme_state(orig)) };
     let token_names = TOKEN_NAMES.get().map_or(&[][..], Vec::as_slice);
     // SAFETY: caller ensures `base_palette_for_theme` accepts `u8` base enum `0..=3`.
-    let Some((custom_static, base_theme)) =
+    let Some((custom_static, base_theme_id)) =
         rebuild_static(orig_base, layout, token_names, |base| unsafe { base_palette_fn(base) })
     else {
-        return core::ptr::null_mut();
+        return core::ptr::null();
     };
     let leaked_static_ptr = leak_words_once(&LEAKED_STATICS, custom_static, layout.static_theme_size);
-    let (saturation, flags) = if !orig.is_null() {
-        // SAFETY: `orig` is the live `&ManaTheme` returned by the trampoline.
-        let o = unsafe { &*orig };
-        (o.saturation, o.flags)
-    } else {
-        (1.0, [0u8; 12])
-    };
-    let custom_mana = ManaTheme {
-        base_tag: 0,
-        base_static_theme: leaked_static_ptr.cast::<StaticTheme>(),
-        palette_tag: 0,
+    let mana = mana_layout();
+    let mut words = alloc_words(mana.size);
+    words[..8].copy_from_slice(&[
+        0,
+        leaked_static_ptr as u64,
+        0,
         // SAFETY: `leaked_static_ptr` owns `layout.static_theme_size` bytes with `palette` at `layout.palette_offset`.
-        palette_ptr: unsafe { leaked_static_ptr.add(layout.palette_offset) }.cast::<Palette>(),
-        secondary_tag: usize::MAX,
-        secondary_ptr: 0,
-        extra: [0, 0],
-        gradient_storage: [0u8; 0x60],
-        gradient_tag: 2, // None
-        _pad_a1: [0u8; 7],
-        saturation,
-        flags,
-        base_theme,
-        _pad_b9: [0u8; 7],
-    };
-    // SAFETY: `ManaTheme` has no padding and `LEAKED_THEMES` holds only `ManaTheme`s.
-    unsafe { leak_once(&LEAKED_THEMES, custom_mana) as *const ManaTheme }.cast_mut()
+        unsafe { leaked_static_ptr.add(layout.palette_offset) } as u64,
+        u64::MAX,
+        0,
+        0,
+        0,
+    ]);
+    let bytes = words_bytes_mut(&mut words, mana.size);
+    if let Some(at) = mana.flags {
+        bytes[at..at + 8].copy_from_slice(&flags);
+    }
+    bytes[mana.gradient_tag] = GRADIENT_NONE;
+    bytes[mana.saturation..mana.base_theme].copy_from_slice(&tail[..mana.base_theme - mana.saturation]);
+    bytes[mana.base_theme] = base_theme_id;
+    leak_words_once(&LEAKED_THEMES, words, mana.size).cast()
 }
 
 fn build_deleted_text_palette(src_palette: &[u8], layout: ThemeLayout, is_light: bool) -> Vec<u64> {
@@ -1063,7 +1148,7 @@ pub(super) fn light_theme(app: *const c_void) -> bool {
         return crate::api::styles::host_light_mode();
     }
     // SAFETY: the checked wrapper returns the live theme for the app of the current native render.
-    unsafe { mana_theme_wrapper_detour(app).as_ref() }.is_some_and(|theme| theme.base_theme == 1)
+    unsafe { mana_theme_wrapper_detour(app).as_ref() }.is_some_and(|theme| unsafe { base_theme(theme) } == 1)
 }
 
 /// # Safety
@@ -1103,18 +1188,15 @@ pub(crate) unsafe fn palette_token(tag: u64, palette: *const Palette, token: &st
 }
 
 fn themed(orig: *const ManaTheme) -> *const ManaTheme {
-    if stock_overlay() {
+    if stock_overlay() || orig.is_null() {
         return orig;
     }
-    // SAFETY: `orig` is null or the live `&ManaTheme` Phoenix returned.
-    let (base, saturation, flags) = unsafe { orig.as_ref() }.map_or((0, 1.0f32.to_bits(), [0; 12]), |o| {
-        (o.base_theme, o.saturation.to_bits(), o.flags)
-    });
+    // SAFETY: `orig` is the live `&ManaTheme` Phoenix returned.
+    let (base, state) = unsafe { (base_theme(orig), theme_state(orig)) };
     let key = ThemeKey {
         revision: styles::theme_revision(),
         base,
-        saturation,
-        flags,
+        state,
     };
     let orig_is_light = base == 1;
     styles::set_host_light_mode(orig_is_light);
@@ -1131,7 +1213,7 @@ fn themed(orig: *const ManaTheme) -> *const ManaTheme {
             let _guard = REBUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             cached().map_or_else(
                 || {
-                    let theme = rebuild_theme(orig, orig_is_light).cast_const();
+                    let theme = rebuild_theme(orig);
                     let entry = Box::leak(Box::new(CachedTheme { key, theme }));
                     CACHED[NEXT_CACHED.fetch_add(1, Ordering::Relaxed) % CACHED.len()].store(entry, Ordering::Release);
                     theme
@@ -1401,6 +1483,14 @@ pub fn install(image: &Image) -> String {
     if let Err(refusal) = hookable(image, &targets) {
         return refusal;
     }
+    let wrapper = match locate_wrapper(image, targets.mana_theme_current) {
+        Ok(found) => found,
+        Err(err) => return format!("theme_engine: {err}"),
+    };
+    match wrapper.map_or(Ok(0), |(wrapper, _)| locate_mana_layout(image, wrapper)) {
+        Ok(layout) => MANA_LAYOUT.store(layout, Ordering::Relaxed),
+        Err(err) => return format!("theme_engine: {err}"),
+    }
     BASE_PALETTE_FOR_THEME.store(targets.base_palette_for_theme, Ordering::Relaxed);
     PALETTE_MIX.store(targets.palette_mix, Ordering::Relaxed);
     set_layout(targets.layout);
@@ -1451,22 +1541,21 @@ pub fn install(image: &Image) -> String {
                 msg.push_str(&format!(" - game overlay left themed: {err}"));
             }
             msg.push_str(
-                &match locate_wrapper(image, targets.mana_theme_current).and_then(|found| {
-                    let Some((wrapper, scopes)) = found else {
-                        return Ok(None);
-                    };
-                    if !image.arm64 {
-                        crate::utils::arguments::forwards(image, wrapper, 1)
-                            .map_err(|refusal| refusal.describe("the wrapper"))?;
-                    }
-                    SCOPES.store(scopes, Ordering::Relaxed);
-                    // SAFETY: the wrapper takes only the app (checked above on x86) and returns `&ManaTheme`.
-                    let hook = unsafe {
-                        Hook::install(wrapper, mana_theme_wrapper_detour as *const () as usize, &WRAPPER_TRAMP)
-                    }?;
-                    std::mem::forget(hook);
-                    Ok(Some(wrapper))
-                }) {
+                &match wrapper
+                    .map(|(wrapper, scopes)| {
+                        if !image.arm64 {
+                            arguments::forwards(image, wrapper, 1).map_err(|refusal| refusal.describe("the wrapper"))?;
+                        }
+                        SCOPES.store(scopes, Ordering::Relaxed);
+                        // SAFETY: the wrapper takes only the app (checked above on x86) and returns `&ManaTheme`.
+                        let hook = unsafe {
+                            Hook::install(wrapper, mana_theme_wrapper_detour as *const () as usize, &WRAPPER_TRAMP)
+                        }?;
+                        std::mem::forget(hook);
+                        Ok::<_, String>(wrapper)
+                    })
+                    .transpose()
+                {
                     Ok(Some(wrapper)) => format!(" - wrapper={:#x}", wrapper - image.base),
                     Ok(None) => " - scopes inline".to_owned(),
                     Err(err) => format!(" - wrapper off: {err}"),
@@ -1603,12 +1692,19 @@ mod tests {
                 .iter()
                 .for_each(|slot| slot.store(core::ptr::null_mut(), Ordering::Relaxed));
 
-            let dark = rebuild_theme(core::ptr::null(), false);
-            let light = rebuild_theme(core::ptr::null(), true);
+            let original = |base: u8| {
+                let mut words = alloc_words(mana_layout().size);
+                words_bytes_mut(&mut words, mana_layout().size)[mana_layout().base_theme] = base;
+                words
+            };
+            let (dark_original, light_original) = (original(0), original(1));
+            let rebuild = |words: &Vec<u64>| rebuild_theme(words.as_ptr().cast());
+            let dark = rebuild(&dark_original);
+            let light = rebuild(&light_original);
             assert!(!dark.is_null() && !light.is_null());
             assert_ne!(dark, light);
-            assert_eq!(rebuild_theme(core::ptr::null(), false), dark);
-            assert_eq!(rebuild_theme(core::ptr::null(), true), light);
+            assert_eq!(rebuild(&dark_original), dark);
+            assert_eq!(rebuild(&light_original), light);
 
             // SAFETY: `dark` points to a leaked `StaticTheme` with its palette at `layout.palette_offset`.
             let palette =
@@ -1622,6 +1718,46 @@ mod tests {
         FAKE_LAYOUT.store(0, Ordering::Relaxed);
         set_layout(ThemeLayout::default_dev());
         styles::clear_owner("ThemeCacheTest");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_rebuilt_theme_fills_every_field_of_its_build() {
+        let _lock = crate::api::settings_model::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("eq-theme-layout-test-{}", std::process::id()));
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::set_var("EQUICORD_HOME", &tmp) };
+        styles::register_style(
+            "ThemeLayoutTest",
+            "main",
+            ".theme-dark { --background-primary: #1e1e2e; }",
+        )
+        .unwrap();
+        BASE_PALETTE_FOR_THEME.store(fake_base_palette_for_theme as *const () as usize, Ordering::Relaxed);
+        PALETTE_MIX.store(fake_palette_mix_addr(), Ordering::Relaxed);
+        FAKE_LAYOUT.store(1, Ordering::Relaxed);
+        set_layout(CANARY_LAYOUT);
+        for (index, layout) in MANA_LAYOUTS.into_iter().enumerate() {
+            MANA_LAYOUT.store(index, Ordering::Relaxed);
+            *LEAKED_THEMES.lock().unwrap() = None;
+            let mut original = vec![0x5a5a_5a5a_5a5a_5a5a_u64; layout.size / 8];
+            words_bytes_mut(&mut original, layout.size)[layout.base_theme] = 0;
+            let theme = rebuild_theme(original.as_ptr().cast());
+            assert!(!theme.is_null());
+            let theme = copy_from_raw(theme.cast(), layout.size);
+            let bytes = words_bytes(&theme, layout.size);
+            assert!(bytes[layout.base_theme] <= 3, "{layout:x?}");
+            assert_eq!(bytes[layout.gradient_tag], GRADIENT_NONE);
+            assert!(bytes[layout.saturation..layout.base_theme].iter().all(|&byte| byte == 0x5a));
+            let copied = bytes.iter().filter(|&&byte| byte == 0x5a).count();
+            assert_eq!(copied, layout.base_theme - layout.saturation + layout.flags.map_or(0, |_| 8));
+        }
+        MANA_LAYOUT.store(0, Ordering::Relaxed);
+        FAKE_LAYOUT.store(0, Ordering::Relaxed);
+        set_layout(ThemeLayout::default_dev());
+        styles::clear_owner("ThemeLayoutTest");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -1769,6 +1905,10 @@ mod tests {
             };
             pins.address("wrapper", wrapper);
             pins.address("scopes", scopes);
+            let mana = MANA_LAYOUTS[locate_mana_layout(&image, wrapper).unwrap_or_else(|err| panic!("{variable}: {err}"))];
+            pins.pin("mana_theme_size", Size(mana.size));
+            pins.pin("mana_gradient_tag_offset", Offset(mana.gradient_tag));
+            pins.pin("mana_base_theme_offset", Offset(mana.base_theme));
             pins.pin("static_theme_size", Size(targets.layout.static_theme_size));
             pins.pin("palette_offset", Offset(targets.layout.palette_offset));
             pins.pin("palette_size", Size(targets.layout.palette_size));
