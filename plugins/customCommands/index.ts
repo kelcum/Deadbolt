@@ -57,7 +57,7 @@ function parseTagArguments(message: string): ParsedArg[] {
     for (const [, value] of message.matchAll(ArgumentRegex)) {
         const [name, defaultValue] = value.split("=").map(s => s.trim());
         if (!name) continue;
-        if (args.some(arg => arg.name === name)) continue;
+        if (args.some(arg => arg.name === name.toLowerCase())) continue;
         args.push({ name: name.toLowerCase(), defaultValue: defaultValue ?? null });
     }
     return args;
@@ -97,7 +97,7 @@ function registerTagCommand(tag: Tag): void {
             const response = tag.message
                 .replace(ArgumentRegex, (fullMatch, value: string) => {
                     const [argName, defaultValue] = value.split("=").map(s => s.trim());
-                    return findOption<string | null>(args, argName, null) ?? defaultValue ?? fullMatch;
+                    return findOption<string | null>(args, argName.toLowerCase(), null) ?? defaultValue ?? fullMatch;
                 })
                 .replaceAll("\\n", "\n");
 

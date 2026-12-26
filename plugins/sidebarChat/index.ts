@@ -36,6 +36,7 @@ const settings = definePluginSettings({
         hidden: true,
     },
     popoutAlwaysOnTop: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Keep popout chat windows above all others.",
         default: true,

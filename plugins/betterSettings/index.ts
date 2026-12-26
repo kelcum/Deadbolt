@@ -8,6 +8,7 @@ import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     disableFade: {
+        hidden: true,
         description: "Disable the crossfade animation",
         type: OptionType.BOOLEAN,
         default: true,

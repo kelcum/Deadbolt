@@ -83,6 +83,7 @@ function syncButton(): void {
 
 const settings = definePluginSettings({
     imageScrollMargin: {
+        hidden: true,
         displayName: "Image Preload Distance",
         type: OptionType.STRING,
         description: "How far ahead to load images, in pixels (300-3000).",
@@ -91,6 +92,7 @@ const settings = definePluginSettings({
         isValid: value => validateInteger(value, 300, 3000),
     },
     messageLoadBuffer: {
+        hidden: true,
         displayName: "Message Load Buffer",
         type: OptionType.STRING,
         description: "How far ahead to fetch more messages, in pixels (500-3000).",
@@ -135,6 +137,7 @@ const settings = definePluginSettings({
         disabled() { return this.store.channelOpenScrollMode !== "saved" && this.store.channelOpenScrollMode !== "unread"; },
     },
     showJumpToPresentSooner: {
+        hidden: true,
         displayName: "Show Jump To Present Button Sooner",
         type: OptionType.BOOLEAN,
         description: "Shows the Jump To Present button when scrolled 5 or more messages above the latest.",

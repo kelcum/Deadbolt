@@ -53,11 +53,13 @@ function parseDraft(raw: string): SavedEmoji {
 
 const settings = definePluginSettings({
     defaultEmojis: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Hide default Unicode emojis from the autocomplete unless whitelisted.",
         default: true,
     },
     serverEmojis: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Hide custom server emojis from the autocomplete unless whitelisted.",
         default: true,

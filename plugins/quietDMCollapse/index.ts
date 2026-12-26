@@ -84,7 +84,9 @@ definePlugin({
 
     gateway: {
         READY: schedule,
-        MESSAGE_CREATE: schedule,
+        MESSAGE_CREATE({ guild_id }: { guild_id?: string; }) {
+            if (!guild_id) schedule();
+        },
         MESSAGE_ACK: schedule,
         CHANNEL_CREATE: schedule,
         CHANNEL_DELETE: schedule,

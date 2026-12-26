@@ -102,6 +102,7 @@ const settings = definePluginSettings({
         onChange: () => refreshMessageDecorations(),
     },
     colorMobileIndicator: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Whether to make the mobile indicator match the color of the user status.",
         default: true,
