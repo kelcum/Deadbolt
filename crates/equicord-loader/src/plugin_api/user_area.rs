@@ -540,7 +540,7 @@ fn locate_colors(image: &Image, control: usize) -> Result<[usize; 3], String> {
 }
 
 // The settings button and the account control each set one tooltip, with a setter that allocates it and then
-// calls `make_mut`.
+// calls `make_mut`. A setter that adds a child also calls the push.
 fn locate_tooltips(image: &Image, inline: Inline) -> Result<(usize, usize), String> {
     let builders = functions_referencing(image, b"user-panel-settings");
     let [settings] = builders.iter().copied().collect::<Vec<_>>()[..] else {
@@ -559,15 +559,15 @@ fn locate_tooltips(image: &Image, inline: Inline) -> Result<(usize, usize), Stri
                 && calls.iter().filter(|&&call| call == target).count() == 1
         })
         .filter(|&target| {
-            let inner = image.callees(target, Callees::CODE_CALLS);
-            inner
-                .iter()
-                .take(3)
-                .skip(1)
-                .any(|&call| match image.calls_in(call, call + 5)[..] {
-                    [(at, thunked)] if at == call => thunked == inline.make_mut,
-                    _ => call == inline.make_mut,
+            let inner: Vec<usize> = image
+                .callees(target, Callees::CODE_CALLS)
+                .into_iter()
+                .map(|call| match image.calls_in(call, call + 5)[..] {
+                    [(at, thunked)] if at == call => thunked,
+                    _ => call,
                 })
+                .collect();
+            inner.iter().take(3).skip(1).any(|&call| call == inline.make_mut) && !inner.contains(&inline.push)
         })
         .collect();
     let [tooltip] = found.iter().copied().collect::<Vec<_>>()[..] else {
@@ -1829,12 +1829,12 @@ extern "C-unwind" fn child_detour(mut parent: usize, child: usize) -> usize {
     original(parent, child)
 }
 
-extern "C-unwind" fn settings_detour(a: usize, b: usize, c: usize, d: usize) -> usize {
+extern "C-unwind" fn settings_detour(a: usize, b: usize, c: usize, d: usize, e: usize) -> usize {
     // SAFETY: set before the entry is patched.
-    let original: extern "C-unwind" fn(usize, usize, usize, usize) -> usize =
+    let original: extern "C-unwind" fn(usize, usize, usize, usize, usize) -> usize =
         unsafe { core::mem::transmute(SETTINGS_TRAMP.load(Ordering::Acquire)) };
     BARE_BUTTON.set(tooltips_removed());
-    let button = original(a, b, c, d);
+    let button = original(a, b, c, d, e);
     BARE_BUTTON.set(false);
     button
 }
@@ -1860,7 +1860,9 @@ extern "C-unwind" fn tooltip_detour(element: usize, text: *const [usize; 3], a: 
 fn install_tooltips(image: &Image, inline: Inline) -> Result<(), String> {
     use crate::utils::arguments::forwards;
     let (settings, tooltip) = locate_tooltips(image, inline)?;
-    forwards(image, settings, 4).map_err(|refusal| refusal.describe("the settings button"))?;
+    forwards(image, settings, 5)
+        .or_else(|_| forwards(image, settings, 4))
+        .map_err(|refusal| refusal.describe("the settings button"))?;
     forwards(image, tooltip, 5).map_err(|refusal| refusal.describe("the tooltip setter"))?;
     let hooks = [
         (settings, settings_detour as *const () as usize, &SETTINGS_TRAMP),
@@ -2241,7 +2243,8 @@ mod tests {
                     );
                     let (settings, tooltip) = locate_tooltips(&image, inline).unwrap();
                     assert_eq!(
-                        crate::utils::arguments::forwards(&image, settings, 4),
+                        crate::utils::arguments::forwards(&image, settings, 5)
+                            .or_else(|_| crate::utils::arguments::forwards(&image, settings, 4)),
                         Ok(()),
                         "{variable}"
                     );
