@@ -144,6 +144,7 @@ const settings = definePluginSettings({
         disabled() { return this.store.buddy !== "fathorse"; },
     },
     shake: {
+        hidden: true,
         description: "If the horse should shake the window when it's walking",
         type: OptionType.BOOLEAN,
         default: false,

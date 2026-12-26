@@ -160,18 +160,21 @@ function handlePresetAction(isResolution: boolean, action: string, value?: strin
 
 const settings = definePluginSettings({
     maxFPS: {
+        hidden: true,
         description: "Max FPS for the range slider",
         default: 120,
         type: OptionType.NUMBER,
         isValid: (value: number) => value >= MIN_FPS,
     },
     fpsComponent: {
+        hidden: true,
         type: OptionType.COMPONENT,
         description: "FPS presets",
         render: () => renderPresetEditor(false),
         onAction: (action, value) => handlePresetAction(false, action, value),
     },
     maxResolution: {
+        hidden: true,
         description: "Max Resolution for the range slider",
         default: 1080,
         type: OptionType.NUMBER,
@@ -182,12 +185,14 @@ const settings = definePluginSettings({
         },
     },
     resolutionComponent: {
+        hidden: true,
         type: OptionType.COMPONENT,
         description: "Resolution presets",
         render: () => renderPresetEditor(true),
         onAction: (action, value) => handlePresetAction(true, action, value),
     },
     roundResolution: {
+        hidden: true,
         description: "Round resolution to the nearest 10p",
         default: false,
         type: OptionType.BOOLEAN,

@@ -42,6 +42,7 @@ const settings = definePluginSettings({
         ],
     },
     canCollapseDmSection: {
+        hidden: true,
         displayName: "Can Collapse DM Section",
         type: OptionType.BOOLEAN,
         description: "Allow uncategorised DMs section to be collapsable",
@@ -55,6 +56,7 @@ const settings = definePluginSettings({
         hidden: true,
     },
     friendsSidebarGroupDms: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Show pinned group DMs in the friends sidebar.",
         default: true,

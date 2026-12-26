@@ -5,6 +5,8 @@ import { EquicordDevs } from "@utils/constants";
 import { openChannel } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
+const SUPPRESS_NOTIFICATIONS = 1 << 12;
+
 const settings = definePluginSettings({
     friends: {
         type: OptionType.BOOLEAN,
@@ -273,7 +275,7 @@ definePlugin({
         MESSAGE_CREATE(msg: Record<string, any>) {
             const currentUserId = selfId ?? (typeof UserStore.getCurrentUser()?.id === "string" ? String(UserStore.getCurrentUser()!.id) : null);
             if (!msg?.channel_id || msg.state === "SENDING" || !currentUserId) return;
-            if (msg.author?.id === currentUserId) return;
+            if (msg.author?.id === currentUserId || msg.flags & SUPPRESS_NOTIFICATIONS) return;
             if (selfStatus === "dnd") return;
 
             let ch = channels.get(msg.channel_id);

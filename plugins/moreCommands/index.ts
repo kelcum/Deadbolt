@@ -22,6 +22,7 @@ const settings = definePluginSettings({
         restartNeeded: false,
     },
     uwuEverything: {
+        hidden: true,
         description: "Makes *all* text uwuified - really bad idea",
         type: OptionType.BOOLEAN,
         default: false,

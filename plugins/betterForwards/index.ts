@@ -26,6 +26,7 @@ const settings = definePluginSettings({
         hidden: (): boolean => !settings.store.resendOnFail,
     },
     dontFollowForwards: {
+        hidden: true,
         displayName: "Don't Follow Forwards",
         description: "After forwarding a single message, don't jump to it. Hold shift to ignore this behavior.",
         type: OptionType.BOOLEAN,
@@ -33,6 +34,7 @@ const settings = definePluginSettings({
         restartNeeded: true,
     },
     selfForward: {
+        hidden: true,
         description: "Show the current channel in the forward list popup.",
         type: OptionType.BOOLEAN,
         default: false,

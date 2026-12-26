@@ -652,8 +652,11 @@ function getChannelMeta(channelId: string): ChannelMeta {
 
 function putCached(msg: CachedMessage): void {
     if (!cache.has(msg.id) && cache.size >= MAX_CACHE) {
-        const oldest = cache.keys().next().value;
-        if (oldest !== undefined) cache.delete(oldest);
+        for (const [id, entry] of cache) {
+            if (doesHaveHistory(entry)) continue;
+            cache.delete(id);
+            break;
+        }
     }
     cache.set(msg.id, msg);
 }
@@ -1244,6 +1247,7 @@ definePlugin({
 
         "equicord:local-message-delete"(data: { id?: string; channelId?: string }) {
             if (!data || typeof data.id !== "string" || typeof data.channelId !== "string") return;
+            if (!cache.has(data.id) && !MessageStore.getMessage(data.channelId, data.id)) return;
             const prev = getOrHydrateCached(data.channelId, data.id);
             if (!prev.authorId) {
                 const myId = getSelfId();

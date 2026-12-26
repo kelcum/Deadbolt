@@ -4,6 +4,7 @@ import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     inlineVideo: {
+        hidden: true,
         description: "Play videos without carousel modal",
         type: OptionType.BOOLEAN,
         default: true,

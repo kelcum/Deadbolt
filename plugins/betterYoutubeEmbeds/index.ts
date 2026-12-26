@@ -16,6 +16,7 @@ const settings = definePluginSettings({
         restartNeeded: true,
     },
     blockAds: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Blocks ads in YouTube embeds and WatchTogether. Video may take some seconds to load, due to YouTube's anti-ad measures",
         default: true,
