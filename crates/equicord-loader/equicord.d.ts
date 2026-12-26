@@ -356,6 +356,7 @@ declare namespace Equicord {
          * "equicord:edit-paste" is sent with { channelId: string, messageId: string, files?: { name: string, bytesBase64: string }[], error?: string }
          * when files are pasted while editing a message and AddAttachments is on.
          * "equicord:channel-select" is sent with { channelId: string, guildId: string | null } when Phoenix opens a channel.
+         * "equicord:friends-open" is sent with {} when Phoenix goes to the Friends page.
          * "equicord:messages-loaded" is sent with { channelId: string } when a page of a channel's history lands. */
         gateway?: Record<string, Listener>;
         /** Runs before Discord sees the event. Keep it fast, it holds the event for at most 100 ms. */
@@ -773,7 +774,10 @@ declare namespace Equicord {
         key: string;
         /** The text the key types with the held modifiers, like "K" for shift+k. */
         keyChar: string | null;
+        /** Whether any text field has focus, the chat box included. Null when Phoenix's focus was not found. */
         textInputFocused?: boolean | null;
+        /** Whether the message box of a channel or thread has focus, not search or another field. Null when unknown. */
+        chatInputFocused?: boolean | null;
         /** Only on "equicord:keydown". True for an auto repeat. */
         repeat?: boolean;
     }
@@ -805,6 +809,8 @@ declare namespace Equicord {
         setSilentTyping?(enabled: boolean, checkChannel?: boolean): void;
         /** Opens a channel in Phoenix's window, at a message when one is given. Leave guildId out for DMs. */
         openChannel?(channelId: string, guildId?: string | null, messageId?: string | null): boolean;
+        /** Opens the Friends page in Phoenix's window. */
+        openFriends?(): boolean;
         /** Opens your profile popout above `trigger`, your server profile when a guild is given. */
         openAccountPanelProfile?(guildId: string | null, trigger: { x: number; y: number; width: number; height: number; }): boolean;
         /** Whether the anonymise button is on for each upload the composer shows, in the order the message sends them. */

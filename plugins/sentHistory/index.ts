@@ -17,7 +17,7 @@ function sentHere(channelId: string) {
 
 function onKeyDown(e: KeyboardEvent) {
     if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
-    if (!e.textInputFocused) return;
+    if (!(e.chatInputFocused ?? e.textInputFocused)) return;
     const channelId = SelectedChannelStore.getChannelId();
     if (!channelId) return;
 

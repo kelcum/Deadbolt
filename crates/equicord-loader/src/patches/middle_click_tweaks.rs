@@ -332,8 +332,15 @@ pub fn install(image: &Image) -> String {
 
 static TEXT_FOCUS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 
-#[cfg(any(test, target_arch = "x86_64"))]
-fn text_focus_offset(image: &Image) -> Result<usize, String> {
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FocusOffsets {
+    pub(crate) text: usize,
+    pub(crate) window: usize,
+}
+
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub(crate) fn focus_offsets(image: &Image) -> Result<FocusOffsets, String> {
     use iced_x86::{Mnemonic, OpKind, Register};
 
     let roots = functions_referencing(image, b"window root");
@@ -347,7 +354,7 @@ fn text_focus_offset(image: &Image) -> Result<usize, String> {
         .and_then(|site| image.function_start(site))
         .ok_or("Window::draw not unique")?;
     let (_, code) = super::locate::x86_body(image, draw).ok_or("Window::draw missing")?;
-    let mut offsets = code.windows(11).filter_map(|ops| {
+    let mut offsets = code.windows(11).enumerate().filter_map(|(at, ops)| {
         let [old, index, new, rest @ ..] = ops else { return None };
         let offset = u16::try_from(old.memory_displacement64()).ok()? as u64;
         let window = old.memory_base();
@@ -391,13 +398,27 @@ fn text_focus_offset(image: &Image) -> Result<usize, String> {
             && changed.op0_register() == has.op0_register()
             && changed.op1_register() == had.op0_register()
             && branch.mnemonic() == Mnemonic::Je)
-            .then_some(offset as usize)
+            .then_some((at, offset as usize, new.op1_register(), store.op1_register()))
     });
-    let offset = offsets.next().ok_or("focused text input missing")?;
+    let (at, text, id, index) = offsets.next().ok_or("focused text input missing")?;
     if offsets.next().is_some() {
         return Err("focused text input not unique".into());
     }
-    Ok(offset)
+    let loaded = |register: Register| {
+        code[..at]
+            .iter()
+            .rev()
+            .find(|op| {
+                op.mnemonic() == Mnemonic::Mov && op.op0_register() == register && op.op1_kind() == OpKind::Memory
+            })
+            .filter(|op| op.memory_index() == Register::None && op.memory_base() != Register::RIP)
+            .map(|op| op.memory_displacement64() as usize)
+    };
+    let window = loaded(id).ok_or("window focus missing")?;
+    if loaded(index) != Some(window + 4) {
+        return Err("window focus is not one id".into());
+    }
+    Ok(FocusOffsets { text, window })
 }
 
 type DispatchEvent = extern "Rust" fn(*mut c_void, *const u8, *mut c_void) -> (bool, bool);
@@ -490,7 +511,7 @@ extern "Rust" fn dispatch_event_detour<const KEYBOARD_ONLY: bool>(
 
         // SAFETY: the validated dispatch entry receives a PlatformInput. Key events keep the key String at 0x08,
         // key_char Option<String> at 0x20, modifiers at 0x38 and is_held at 0x40, modifiers_changed its modifiers at 0x04.
-        // Window::draw swaps the focused text input FocusId here. Its generation is zero for None.
+        // Window::draw swaps the focused text input FocusId here. Its generation is zero for None. cx is the App.
         let prevented = std::panic::catch_unwind(|| unsafe {
             let held = |at: usize| {
                 let flags = event.add(at).cast::<[u8; 4]>().read_unaligned();
@@ -514,7 +535,9 @@ extern "Rust" fn dispatch_event_detour<const KEYBOARD_ONLY: bool>(
             };
             let Some(key) = text(0x08) else { return false };
             let mut data = held(0x38);
-            data["textInputFocused"] = TEXT_FOCUS.get().map(|&offset| window.byte_add(offset).cast::<u32>().read_unaligned() != 0).into();
+            let focus = TEXT_FOCUS.get().map(|&offset| window.byte_add(offset).cast::<[u32; 2]>().read_unaligned());
+            data["textInputFocused"] = focus.map(|[generation, _]| generation != 0).into();
+            data["chatInputFocused"] = focus.and_then(|id| crate::plugin_api::composer::has_focus(cx, id)).into();
             data["key"] = key.into();
             data["keyChar"] = text(0x20).into();
             if kind == KEY_UP {
@@ -672,9 +695,9 @@ pub(crate) fn install_keyboard(image: &Image) -> String {
 
 #[cfg(target_arch = "x86_64")]
 pub fn install(image: &Image) -> String {
-    match text_focus_offset(image) {
-        Ok(offset) => {
-            let _ = TEXT_FOCUS.set(offset);
+    match focus_offsets(image) {
+        Ok(offsets) => {
+            let _ = TEXT_FOCUS.set(offsets.text);
         }
         Err(error) => crate::log(&format!("keyboard: {error}")),
     }
@@ -845,10 +868,9 @@ mod tests {
             }
             let at = |address: usize| Address(address - image.base);
             let mut pins = Pins::open(&image, "middle_click_tweaks");
-            pins.pin(
-                "text_focus_offset",
-                crate::utils::pins::Offset(text_focus_offset(&image).unwrap()),
-            );
+            let focus = focus_offsets(&image).unwrap();
+            pins.pin("text_focus_offset", crate::utils::pins::Offset(focus.text));
+            pins.pin("window_focus_offset", crate::utils::pins::Offset(focus.window));
             let dispatch_event = locate_dispatch_event(&image).and_then(|target| x86_entry(&image, target, 3));
             pins.pin("dispatch_event", dispatch_event.ok().map(at));
             let open_url = locate_open_url(&image).ok();
