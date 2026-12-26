@@ -93,7 +93,7 @@ definePlugin({
         MESSAGE_CREATE(message: Record<string, any>) {
             const me = UserStore.getCurrentUser()?.id;
             if (message.mentions?.some((user: { id: string; }) => user.id === me)) mentioned.add(message.channel_id);
-            schedule();
+            if (hidden.has(message.guild_id)) schedule();
         },
         MESSAGE_ACK: schedule,
         GUILD_CREATE: schedule,

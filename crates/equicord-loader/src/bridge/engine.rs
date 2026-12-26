@@ -993,7 +993,10 @@ impl Engine {
         let mut listeners = self.listeners("before", event);
         if event == "equicord:send" {
             let last = self.listeners("before", "equicord:send-last");
-            listeners.sort_by_key(|index| last.contains(index));
+            listeners.sort_by_key(|index| {
+                let guard = matches!(self.loaded[*index].plugin.name, "TokenGuard" | "WrongChannelGuard");
+                (!guard, last.contains(index))
+            });
         }
         for index in listeners {
             let left = deadline.saturating_duration_since(Instant::now());

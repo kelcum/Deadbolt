@@ -11,8 +11,8 @@ const settings = definePluginSettings({
     showChatButton: { type: OptionType.BOOLEAN, default: true, description: "Whether you want to display the chat button", restartNeeded: true },
     showMuteButton: { type: OptionType.BOOLEAN, default: true, description: "Whether you want to display the mute button", restartNeeded: true },
     showDeafenButton: { type: OptionType.BOOLEAN, default: true, description: "Whether you want to display the deafen button", restartNeeded: true },
-    muteSoundboard: { type: OptionType.BOOLEAN, default: true, description: "Toggles their soundboard upon clicking deafen button." },
-    disableVideo: { type: OptionType.BOOLEAN, default: true, description: "Toggles their video upon clicking deafen button." },
+    muteSoundboard: { hidden: true, type: OptionType.BOOLEAN, default: true, description: "Toggles their soundboard upon clicking deafen button." },
+    disableVideo: { hidden: true, type: OptionType.BOOLEAN, default: true, description: "Toggles their video upon clicking deafen button." },
     useServer: { type: OptionType.BOOLEAN, description: "Use server mute/deafen instead of local when you have permission.", default: false, disabled() { return !this.store.showMuteButton && !this.store.showDeafenButton; } },
     serverSelf: { type: OptionType.BOOLEAN, description: "Deafen / Mute yourself on the server when using mute/deafen.", default: false, disabled() { return !this.store.useServer && !this.store.showMuteButton && !this.store.showDeafenButton; } },
     showButtonsSelf: {

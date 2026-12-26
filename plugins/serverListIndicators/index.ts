@@ -139,7 +139,9 @@ definePlugin({
             refreshIndicatorLabel();
         },
         GUILD_DELETE() { refreshIndicatorLabel(); },
-        PRESENCE_UPDATE() { refreshIndicatorLabel(); },
+        PRESENCE_UPDATE(data) {
+            if (RelationshipStore.getRelationship(data?.user?.id)?.type === 1) refreshIndicatorLabel();
+        },
         RELATIONSHIP_ADD() { refreshIndicatorLabel(); },
         RELATIONSHIP_REMOVE() { refreshIndicatorLabel(); },
         RELATIONSHIP_UPDATE() { refreshIndicatorLabel(); },

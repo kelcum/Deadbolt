@@ -6,6 +6,7 @@ import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     toolTip: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Show member count on the server tooltip",
         default: true,

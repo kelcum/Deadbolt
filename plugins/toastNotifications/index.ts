@@ -8,6 +8,7 @@ import { openChannel, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const ID_REGEX = /^\d{17,20}$/;
+const SUPPRESS_NOTIFICATIONS = 1 << 12;
 
 function parseIdList(str: string): string[] {
     if (!str) return [];
@@ -349,7 +350,7 @@ definePlugin({
         MESSAGE_CREATE(msg: Record<string, any>) {
             const currentSelfId = selfId ?? (typeof UserStore.getCurrentUser()?.id === "string" ? UserStore.getCurrentUser()!.id : null);
             if (!currentSelfId || !msg?.channel_id || !msg?.author?.id) return;
-            if (msg.author.id === currentSelfId) return;
+            if (msg.author.id === currentSelfId || msg.flags & SUPPRESS_NOTIFICATIONS) return;
             if (msg.channel_id === SelectedChannelStore.getChannelId()) return;
             if (ignoredUsers.includes(msg.author.id)) return;
             const currentStatus = selfStatus || PresenceStore.getStatus()?.status || "online";

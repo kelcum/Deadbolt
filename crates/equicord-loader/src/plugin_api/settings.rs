@@ -72,8 +72,8 @@ fn stored_children(path: &str) -> BTreeSet<String> {
     };
     settings_model::with_read(|values| {
         values
-            .keys()
-            .filter_map(|key| key.strip_prefix(&prefix)?.split('.').next())
+            .range(prefix.clone()..)
+            .map_while(|(key, _)| key.strip_prefix(&prefix)?.split('.').next())
             .map(str::to_owned)
             .collect()
     })
