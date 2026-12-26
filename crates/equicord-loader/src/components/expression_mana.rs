@@ -752,7 +752,7 @@ fn locate_stock_tabs(image: &Image, tabs_append: usize) -> Result<(CallSite, Cal
         }
         ControlFlow::Continue(())
     });
-    if fields != 0x1ff {
+    if !matches!(fields, 0xff | 0x1ff) {
         return Err("Mana tab collector does not read the full native range and captures".into());
     }
 
