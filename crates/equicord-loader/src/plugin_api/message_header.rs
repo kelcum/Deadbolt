@@ -520,7 +520,6 @@ extern "C-unwind" fn compact(style: usize, body: usize, name: usize, nodes: *mut
 }
 
 extern "C-unwind" fn spaced_cozy(style: usize, body: usize, name: usize, spaced: usize, nodes: *mut usize) -> usize {
-    // SAFETY: the trampoline is stored before the entry is patched, and `nodes` is the array of the layout.
     unsafe {
         decorate_row(nodes, false);
         std::mem::transmute::<usize, SpacedLayout>(COZY.load(Ordering::Acquire))(style, body, name, spaced, nodes)
@@ -528,7 +527,6 @@ extern "C-unwind" fn spaced_cozy(style: usize, body: usize, name: usize, spaced:
 }
 
 extern "C-unwind" fn spaced_compact(style: usize, body: usize, name: usize, spaced: usize, nodes: *mut usize) -> usize {
-    // SAFETY: the trampoline is stored before the entry is patched, and `nodes` is the array of the layout.
     unsafe {
         decorate_row(nodes, true);
         std::mem::transmute::<usize, SpacedLayout>(COMPACT.load(Ordering::Acquire))(style, body, name, spaced, nodes)

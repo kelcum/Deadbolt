@@ -121,7 +121,6 @@ pub fn locate(image: &Image) -> Result<Directory, String> {
     })
 }
 
-// It takes the JSON deserializer itself, and every caller hands it its own one and moves out one badge.
 fn decodes_badge_element(image: &Image, decoder: usize, badge_size: usize) -> bool {
     let Some((start, end)) = image.function_bounds(decoder) else {
         return false;
