@@ -1254,7 +1254,6 @@ pub(crate) fn refresh(revision: u64) {
     if REVISION.swap(revision, Ordering::AcqRel) == revision {
         return;
     }
-    let was_active = crate::plugin_api::surface_classes::active();
     let light = crate::api::styles::host_light_mode();
     let css = crate::api::styles::active_css(light);
     let sheet = compile_mode(&css, light);
@@ -1340,9 +1339,7 @@ pub(crate) fn refresh(revision: u64) {
     ACTIVE_PARTS.store(parts, Ordering::Release);
     HAS_PICTURES.store(has_pictures, Ordering::Release);
     STYLES_IDS.store(styles_ids, Ordering::Release);
-    if was_active || styles_ids {
-        crate::plugin_api::surface_classes::redraw();
-    }
+    crate::plugin_api::surface_classes::redraw();
 }
 
 fn property_resolver<'a>(
