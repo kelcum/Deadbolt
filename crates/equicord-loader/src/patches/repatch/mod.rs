@@ -105,21 +105,25 @@ fn repatch(root: &Path, running: &Path, record: &Path, lib: &Path) -> Result<Opt
     if !exe.is_file() {
         return Err(format!("{} is missing", exe.display()));
     }
-    Ok(match patch(lib, &exe)? {
-        Patched::Now => {
-            #[cfg(windows)]
-            for name in [
-                load_config::BRANDING_RECORD,
-                load_config::BRANDING_NAME,
-                load_config::BRANDING_ICON,
-            ] {
-                if running.join(name).is_file() {
-                    std::fs::copy(running.join(name), dir.join(name))
-                        .map_err(|err| format!("could not keep Equicord branding in {}: {err}", dir.display()))?;
-                }
-            }
-            Some(format!("repatch: patched {}", exe.display()))
+    let patched = patch(lib, &exe)?;
+    #[cfg(windows)]
+    for name in [
+        load_config::BRANDING_RECORD,
+        load_config::BRANDING_NAME,
+        load_config::BRANDING_ICON,
+    ] {
+        if running.join(name).is_file() && !dir.join(name).exists() {
+            let staged = dir.join(format!("{name}.new"));
+            std::fs::copy(running.join(name), &staged)
+                .and_then(|_| std::fs::rename(&staged, dir.join(name)))
+                .map_err(|err| {
+                    let _ = std::fs::remove_file(&staged);
+                    format!("could not keep Equicord branding in {}: {err}", dir.display())
+                })?;
         }
+    }
+    Ok(match patched {
+        Patched::Now => Some(format!("repatch: patched {}", exe.display())),
         Patched::Already => None,
     })
 }
@@ -218,6 +222,43 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("version.dll")).unwrap(), b"loader bytes");
         assert!(dir.join(load_config::BRANDING_RECORD).is_file());
         assert_eq!(repatch(&root, &running, &record, &root.join("lib")), Ok(None));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn branding_that_could_not_be_copied_is_copied_on_the_next_try() {
+        let root = root_with("branding", "next = \"2.0.2\"\n");
+        let dir = root.join("phoenix-2.0.2");
+        let running = root.join("phoenix-2.0.1");
+        let record = root.join("install-state/phoenix.toml");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("discord-packaging.json"),
+            r#"{"runtime_executable":"DiscordCanary.exe"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("DiscordCanary.exe"),
+            load_config::tests::discord_exe(load_config::tests::BUILD, 0x3010, 0x0800),
+        )
+        .unwrap();
+        std::fs::write(root.join("lib"), b"loader bytes").unwrap();
+        std::fs::write(running.join(load_config::BRANDING_NAME), b"Mine").unwrap();
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .share_mode(0)
+                .open(running.join(load_config::BRANDING_NAME))
+                .unwrap()
+        };
+        assert!(repatch(&root, &running, &record, &root.join("lib")).is_err());
+        assert!(!dir.join(load_config::BRANDING_NAME).exists());
+        drop(held);
+
+        assert_eq!(repatch(&root, &running, &record, &root.join("lib")), Ok(None));
+        assert_eq!(std::fs::read(dir.join(load_config::BRANDING_NAME)).unwrap(), b"Mine");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
