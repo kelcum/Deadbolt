@@ -841,6 +841,9 @@ fn rebuild_static(
         for (i, rgba) in tokens {
             // Without a background image there is nothing behind an opaque surface to show through.
             let solid = !backdrop && read_u32_at(base_palette_bytes, i * 4) & 0xff == 0xff;
+            if solid && rgba & 0xff == 0 {
+                continue;
+            }
             write_u32_at(custom_palette, i * 4, if solid { rgba | 0xff } else { rgba });
         }
         for name in BACKDROP_LAYERS.into_iter().filter(|_| backdrop) {
@@ -1633,7 +1636,7 @@ mod tests {
         styles::register_style(
             "ThemeTokenTest",
             "main",
-            ":root { --raised: #112233; --veil: rgba(1, 2, 3, 0.2); --solid: rgba(4, 5, 6, 0.2); --unknown: #fff; }",
+            ":root { --raised: #112233; --veil: rgba(1, 2, 3, 0.2); --solid: rgba(4, 5, 6, 0.2); --unknown: #fff; --white: transparent; }",
         )
         .unwrap();
         PALETTE_MIX.store(fake_palette_mix_addr(), Ordering::Relaxed);
