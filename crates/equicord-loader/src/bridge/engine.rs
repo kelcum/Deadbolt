@@ -1,11 +1,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use rquickjs::context::EvalOptions;
 use rquickjs::{CatchResultExt, Context, Ctx, Function, Object, Persistent, Runtime, TypedArray, Value as JsValue};
@@ -154,6 +154,11 @@ fn meta_hash(code: &str) -> u64 {
 
 fn storage_path(name: &str) -> PathBuf {
     home().join("plugins-data").join(format!("{name}.json"))
+}
+
+fn storage_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let file = std::fs::metadata(path).ok()?;
+    Some((file.modified().ok()?, file.len()))
 }
 
 fn unsubscribe(shared: &Shared, name: &str, kind: &str, event: &str) {
@@ -409,23 +414,60 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                 .retain(|(_, other), name| *other != id || *name != owner);
         })?,
     )?;
-    let owner = name.to_owned();
+    let seen = Rc::new(Cell::new(None));
+    let unread = Rc::new(Cell::new(false));
+    let (owner, last, failed) = (name.to_owned(), seen.clone(), unread.clone());
     host.set(
         "readStorage",
-        Function::new(ctx.clone(), move || std::fs::read_to_string(storage_path(&owner)).ok())?,
+        Function::new(ctx.clone(), move || {
+            let path = storage_path(&owner);
+            last.set(storage_stamp(&path));
+            failed.set(false);
+            let bytes = match std::fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        failed.set(true);
+                        log(&format!("{owner}: storage could not be read: {err}"));
+                    }
+                    return None;
+                }
+            };
+            if let Err(err) = serde_json::from_slice::<BTreeMap<String, &serde_json::value::RawValue>>(&bytes) {
+                let copied = std::fs::write(path.with_extension("json.bad"), &bytes);
+                failed.set(copied.is_err());
+                log(&format!("{owner}: storage is damaged: {err}"));
+            }
+            String::from_utf8(bytes).ok()
+        })?,
     )?;
     let owner = name.to_owned();
     host.set(
         "writeStorage",
         Function::new(ctx.clone(), move |json: String| {
             let path = storage_path(&owner);
+            if unread.get() {
+                if std::fs::File::open(&path).is_ok() {
+                    return Some(false);
+                }
+                log(&format!("{owner}: storage could not be read, so it is not replaced"));
+                return None;
+            }
+            let _held = settings_model::hold_files(&home().join("plugins-data"));
+            let now = storage_stamp(&path);
+            if now.is_some() && now != seen.get() {
+                return Some(false);
+            }
             let tmp = path.with_extension("json.tmp");
             let written = std::fs::create_dir_all(home().join("plugins-data"))
                 .and_then(|()| std::fs::write(&tmp, json))
                 .and_then(|()| std::fs::rename(&tmp, &path));
             if let Err(err) = written {
                 log(&format!("{owner}: storage could not be saved: {err}"));
+                return None;
             }
+            seen.set(storage_stamp(&path));
+            Some(true)
         })?,
     )?;
     let state = shared.clone();

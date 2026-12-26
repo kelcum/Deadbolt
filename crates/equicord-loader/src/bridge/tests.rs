@@ -13782,3 +13782,55 @@ fn the_edit_box_button_is_only_for_your_own_messages() {
     assert_eq!(button.meta["messageIds"], json!(["7101"]));
     plugins::unregister("AddAttachments");
 }
+
+const STORES: &str = "equicord.definePlugin({ gateway: { STORE: ({ key, value }) => equicord.storage.set(key, value), DROP: ({ key }) => equicord.storage.delete(key) } })";
+
+#[test]
+fn damaged_plugin_storage_is_kept_beside_the_new_file() {
+    let mut rig = Rig::new();
+    let data = rig.home.join("plugins-data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("TestDamaged.json"), r#"{"notes":["one","tw"#).unwrap();
+    rig.load("TestDamaged", STORES);
+    rig.after("STORE", r#"{"key":"other","value":1}"#);
+    assert_eq!(rig.storage("TestDamaged"), json!({ "other": 1 }));
+    assert_eq!(
+        std::fs::read_to_string(data.join("TestDamaged.json.bad")).unwrap(),
+        r#"{"notes":["one","tw"#
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn plugin_storage_that_was_locked_at_first_is_not_replaced() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut rig = Rig::new();
+    let data = rig.home.join("plugins-data");
+    let file = data.join("TestLocked.json");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(&file, r#"{"notes":["one"]}"#).unwrap();
+    rig.load("TestLocked", STORES);
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(4)
+        .open(&file)
+        .unwrap();
+    rig.after("STORE", r#"{"key":"first","value":1}"#);
+    drop(held);
+    assert_eq!(rig.storage("TestLocked"), json!({ "notes": ["one"] }));
+    rig.after("STORE", r#"{"key":"second","value":2}"#);
+    assert_eq!(rig.storage("TestLocked"), json!({ "notes": ["one"], "first": 1, "second": 2 }));
+}
+
+#[test]
+fn plugin_storage_keeps_what_another_discord_stored_meanwhile() {
+    let mut rig = Rig::new();
+    rig.load("TestShared", STORES);
+    rig.after("STORE", r#"{"key":"mine","value":1}"#);
+    rig.after("STORE", r#"{"key":"gone","value":1}"#);
+    let file = rig.home.join("plugins-data").join("TestShared.json");
+    std::fs::write(&file, r#"{"mine":1,"gone":1,"theirs":2}"#).unwrap();
+    rig.after("DROP", r#"{"key":"gone"}"#);
+    rig.after("STORE", r#"{"key":"mine","value":3}"#);
+    assert_eq!(rig.storage("TestShared"), json!({ "mine": 3, "theirs": 2 }));
+}
