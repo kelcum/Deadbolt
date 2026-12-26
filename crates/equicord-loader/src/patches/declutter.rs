@@ -258,14 +258,20 @@ static FRAME: OnceLock<usize> = OnceLock::new();
 // The card and its overflow layer share the same frame sizing function.
 // Its minimum-size check returns None before allocating the frame artwork.
 fn frame_check(image: &Image) -> Option<usize> {
-    let callees = |key: &[u8]| {
-        functions_referencing(image, key)
+    let callees = |users: std::collections::BTreeSet<usize>| {
+        users
             .into_iter()
             .flat_map(|at| image.callees(at, Callees::CALLS))
             .collect::<std::collections::BTreeSet<_>>()
     };
-    let card = callees(b"cosmetic.profile-frame");
-    let cover = callees(b"profile-frame-cover-");
+    let card = callees(
+        image
+            .functions_in_file(b"discord-desktop-features-ui/src/profile_frame.rs")
+            .into_iter()
+            .map(|(start, _)| start)
+            .collect(),
+    );
+    let cover = callees(functions_referencing(image, b"profile-frame-cover-"));
     let mut sites = Vec::new();
     for &start in card.intersection(&cover) {
         let Some((_, end)) = image.function_bounds(start) else {
