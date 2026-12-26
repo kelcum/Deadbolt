@@ -566,7 +566,7 @@ fn apply_warning() {
 
 fn apply_gift() {
     let hide = settings_model::get_or("plugins.Declutter.enabled", false)
-        && settings_model::get_or("plugins.Declutter.removeGiftButton", true);
+        && settings_model::get_or("plugins.Declutter.removeGiftButton", false);
     crate::components::gpui::surface_layers::set_hidden_gift(hide);
 }
 
