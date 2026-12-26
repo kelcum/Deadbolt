@@ -1415,12 +1415,11 @@ fn activity_call(image: &Image, body: usize) -> Result<(usize, usize, bool, usiz
                 offset: 0,
                 size: 8,
             };
-            let count = match (state.argument(17) == app, state.argument(18) == app) {
-                (true, false) => 18,
-                (false, true) => 19,
-                _ => return ControlFlow::Break(None),
+            let slots: Vec<usize> = [17, 18, 21].into_iter().filter(|&n| state.argument(n) == app).collect();
+            let [slot] = slots[..] else {
+                return ControlFlow::Break(None);
             };
-            return ControlFlow::Break(Some((state.argument(5), count)));
+            return ControlFlow::Break(Some((state.argument(5), slot + 1)));
         }
         ControlFlow::Continue(())
     })
@@ -1438,6 +1437,25 @@ fn activity_call(image: &Image, body: usize) -> Result<(usize, usize, bool, usiz
                 && state.value(base) == Value::Argument(4)
             {
                 fields.insert(mem.accessed() as usize);
+            }
+            if let Op::Call(crate::utils::ops::Target::Direct(getter)) = insn.op
+                && let Value::Offset {
+                    from: crate::utils::flow::Holder::Argument(4),
+                    offset,
+                } = state.argument(0)
+            {
+                flow::walk::<()>(image, getter, getter + 0x10, |insn, state| {
+                    if let Op::Load { mem, size: 8, .. } = insn.op
+                        && let Value::Loaded {
+                            from: crate::utils::flow::Holder::Argument(0),
+                            offset: field,
+                            ..
+                        } = state.load(mem, 0, 8)
+                    {
+                        fields.insert((offset + field) as usize);
+                    }
+                    ControlFlow::Continue(())
+                });
             }
             ControlFlow::Continue(())
         });
@@ -1468,6 +1486,10 @@ activity_card!(activity_card_18, a: usize, b: usize, c: u8, d: u8, e: usize, f: 
 #[cfg(all(windows, target_arch = "x86_64"))]
 activity_card!(activity_card_19, a: usize, b: usize, c: u8, d: u8, e: usize, f: u8, h: usize,
     i: usize, j: usize, k: u8, l: usize, m: usize, n: usize, o: usize, p: usize, q: usize, r: usize, app: usize);
+#[cfg(all(windows, target_arch = "x86_64"))]
+activity_card!(activity_card_22, a: usize, b: usize, c: u8, d: u8, e: usize, f: u8, h: usize,
+    i: usize, j: usize, k: u8, l: usize, m: usize, n: usize, o: usize, p: usize, q: usize, r: usize,
+    s: usize, t: usize, u: usize, app: usize);
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn after_activity(out: *mut [u64; 4]) {
@@ -1886,10 +1908,10 @@ pub fn install(image: &Image) -> String {
             }
             #[cfg(windows)]
             if let Err(err) = activity.and_then(|(site, target, palette, arguments)| {
-                let detour = if arguments == 18 {
-                    activity_card_18 as *const ()
-                } else {
-                    activity_card_19 as *const ()
+                let detour = match arguments {
+                    18 => activity_card_18 as *const (),
+                    19 => activity_card_19 as *const (),
+                    _ => activity_card_22 as *const (),
                 };
                 PROFILE_PALETTE.store(palette, Ordering::Relaxed);
                 crate::utils::hook::replace_direct_call(image, site, target, detour as usize, || {
