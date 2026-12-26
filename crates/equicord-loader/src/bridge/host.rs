@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 
@@ -39,6 +39,13 @@ pub(super) struct Shared {
     pub audio: Mutex<VecDeque<(String, u32, audio_player::Op)>>,
     pub running: Mutex<HashSet<String>>,
     pub scripted: Mutex<HashSet<String>>,
+    storage: Mutex<HashMap<String, StorageRead>>,
+}
+
+#[derive(Default)]
+struct StorageRead {
+    stamp: Option<(SystemTime, u64)>,
+    failed: bool,
 }
 
 #[cfg(not(feature = "quickjs"))]
@@ -328,19 +335,65 @@ pub(super) fn clear_timer(shared: &Shared, owner: &str, id: u32) {
         .retain(|(_, other), name| *other != id || name != owner);
 }
 
-pub(super) fn read_storage(owner: &str) -> Option<String> {
-    std::fs::read_to_string(storage_path(owner)).ok()
+fn storage_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let file = std::fs::metadata(path).ok()?;
+    Some((file.modified().ok()?, file.len()))
 }
 
-pub(super) fn write_storage(owner: &str, json: &str) {
+pub(super) fn read_storage(shared: &Shared, owner: &str) -> Option<String> {
     let path = storage_path(owner);
+    let stamp = storage_stamp(&path);
+    let mut failed = false;
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => {
+            if let Err(err) = serde_json::from_slice::<BTreeMap<String, &serde_json::value::RawValue>>(&bytes) {
+                failed = std::fs::write(path.with_extension("json.bad"), &bytes).is_err();
+                log(&format!("{owner}: storage is damaged: {err}"));
+            }
+            Some(bytes)
+        }
+        Err(err) => {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                failed = true;
+                log(&format!("{owner}: storage could not be read: {err}"));
+            }
+            None
+        }
+    };
+    shared
+        .storage
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(owner.to_owned(), StorageRead { stamp, failed });
+    String::from_utf8(bytes?).ok()
+}
+
+pub(super) fn write_storage(shared: &Shared, owner: &str, json: &str) -> Option<bool> {
+    let path = storage_path(owner);
+    let mut reads = shared.storage.lock().unwrap_or_else(|e| e.into_inner());
+    let read = reads.entry(owner.to_owned()).or_default();
+    if read.failed {
+        if std::fs::File::open(&path).is_ok() {
+            return Some(false);
+        }
+        log(&format!("{owner}: storage could not be read, so it is not replaced"));
+        return None;
+    }
+    let _held = settings_model::hold_files(&home().join("plugins-data"));
+    let now = storage_stamp(&path);
+    if now.is_some() && now != read.stamp {
+        return Some(false);
+    }
     let tmp = path.with_extension("json.tmp");
     let written = std::fs::create_dir_all(home().join("plugins-data"))
         .and_then(|()| std::fs::write(&tmp, json))
         .and_then(|()| std::fs::rename(&tmp, &path));
     if let Err(err) = written {
         log(&format!("{owner}: storage could not be saved: {err}"));
+        return None;
     }
+    read.stamp = storage_stamp(&path);
+    Some(true)
 }
 
 pub(super) fn request_id(shared: &Shared) -> u32 {
@@ -1420,11 +1473,8 @@ pub(super) fn call_json(shared: &Shared, owner: &str, method: &str, args: &[Valu
             clear_timer(shared, owner, u32_arg(0));
             Value::Null
         }
-        "host.readStorage" => read_storage(owner).map_or(Value::Null, Value::String),
-        "host.writeStorage" => {
-            write_storage(owner, str_arg(0));
-            Value::Null
-        }
+        "host.readStorage" => read_storage(shared, owner).map_or(Value::Null, Value::String),
+        "host.writeStorage" => write_storage(shared, owner, str_arg(0)).map_or(Value::Null, Value::Bool),
         "host.requestId" => json!(request_id(shared)),
         "host.request" => {
             request(shared, owner, u32_arg(0), str_arg(1));

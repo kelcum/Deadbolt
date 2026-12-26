@@ -293,17 +293,28 @@
     };
 
     let data = null;
-    const loadData = () => {
-        if (data !== null) return data;
-        const raw = host.readStorage();
-        if (!raw) return data = {};
+    const readData = () => {
         try {
-            const parsed = JSON.parse(raw);
-            data = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-        } catch {
-            data = {};
+            const parsed = JSON.parse(host.readStorage());
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+        } catch { }
+    };
+    const loadData = () => data ??= readData() ?? {};
+    const unsaved = new Set();
+    const saveData = key => {
+        unsaved.add(key);
+        for (let tries = 0; tries < 3; tries++) {
+            const saved = host.writeStorage(JSON.stringify(data));
+            if (saved) unsaved.clear();
+            if (saved !== false) return;
+            const stored = readData();
+            if (!stored) continue;
+            for (const name of unsaved) {
+                if (Object.hasOwn(data, name)) stored[name] = data[name];
+                else delete stored[name];
+            }
+            data = stored;
         }
-        return data;
     };
     const storage = Object.freeze({
         get(key, fallback) {
@@ -312,11 +323,11 @@
         },
         set(key, value) {
             loadData()[key] = value;
-            host.writeStorage(JSON.stringify(data));
+            saveData(key);
         },
         delete(key) {
             delete loadData()[key];
-            host.writeStorage(JSON.stringify(data));
+            saveData(key);
         },
     });
 
