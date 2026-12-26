@@ -10,12 +10,14 @@ const FolderIconDisplay = {
 
 const settings = definePluginSettings({
     sidebar: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Display servers from folder on dedicated sidebar",
         restartNeeded: true,
         default: true,
     },
     sidebarAnim: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Animate opening the folder sidebar",
         default: true,
@@ -26,6 +28,7 @@ const settings = definePluginSettings({
         default: false,
     },
     closeAllHomeButton: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Close all folders when clicking on the home button",
         restartNeeded: true,
@@ -47,12 +50,14 @@ const settings = definePluginSettings({
         default: false,
     },
     keepIcons: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Keep showing guild icons in the primary guild bar folder when it's open in the BetterFolders sidebar",
         restartNeeded: true,
         default: false,
     },
     showFolderIcon: {
+        hidden: true,
         type: OptionType.SELECT,
         description: "Show the folder icon above the folder guilds in the BetterFolders sidebar",
         default: FolderIconDisplay.Always,

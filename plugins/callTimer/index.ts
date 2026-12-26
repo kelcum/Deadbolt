@@ -27,6 +27,7 @@ const settings = definePluginSettings({
         default: false,
     },
     showRoleColor: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Show the user's role color (if this plugin in enabled)",
         restartNeeded: false,
@@ -45,6 +46,7 @@ const settings = definePluginSettings({
         default: false,
     },
     watchLargeGuilds: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Track users in large guilds. This may cause lag if you're in a lot of large guilds with active voice users. Tested with up to 2000 active voice users with no issues.",
         restartNeeded: true,

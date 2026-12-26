@@ -14,6 +14,7 @@ const settings = definePluginSettings({
         ],
     },
     voiceBackground: {
+        hidden: true,
         description: "Use USRBG banners as voice chat backgrounds",
         type: OptionType.BOOLEAN,
         default: true,

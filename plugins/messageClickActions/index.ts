@@ -238,11 +238,13 @@ const settings = definePluginSettings({
         default: 300,
     },
     quoteWithReply: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "When quoting, also reply to the message",
         default: true,
     },
     useSelectionForQuote: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "When quoting, use selected text if available",
         default: false,

@@ -72,6 +72,8 @@ const LEGACY_KEYS = [
 
 const resolvedAssetCache = new Map<string, string>();
 const ShowCurrentGame = getUserSettingLazy<boolean>("status", "showCurrentGame")!;
+const StatusSetting = getUserSettingLazy<string>("status", "status");
+let pushTimer: number | undefined;
 let startTimestamp = Date.now();
 let loopInterval: number | undefined;
 let loopAnchor = 0;
@@ -226,7 +228,7 @@ function profileButtons(profile: RpcProfile) {
     return buttons;
 }
 
-function buildActivity(profile: RpcProfile | undefined): Record<string, any> | null {
+function buildActivity(profile: RpcProfile | undefined, withAssets = true): Record<string, any> | null {
     if (!profile || !profile.appName) return null;
     const applicationId = profile.appID || "0";
     const type = typeof profile.type === "number" ? profile.type : ActivityType.PLAYING;
@@ -273,12 +275,12 @@ function buildActivity(profile: RpcProfile | undefined): Record<string, any> | n
     }
 
     const assets: Record<string, string> = {};
-    if (profile.imageBig) {
+    if (withAssets && profile.imageBig) {
         assets.large_image = resolveImageAssetSync(applicationId, profile.imageBig);
         if (profile.imageBigTooltip) assets.large_text = profile.imageBigTooltip;
         if (profile.imageBigURL) assets.large_url = profile.imageBigURL;
     }
-    if (profile.imageSmall) {
+    if (withAssets && profile.imageSmall) {
         assets.small_image = resolveImageAssetSync(applicationId, profile.imageSmall);
         if (profile.imageSmallTooltip) assets.small_text = profile.imageSmallTooltip;
         if (profile.imageSmallURL) assets.small_url = profile.imageSmallURL;
@@ -317,9 +319,10 @@ function pushPresence(disable = !settings.store.enablePresence): void {
         ? { name: act.name, appId: String(act.application_id ?? "0"), type: act.type }
         : null;
     const activities = act ? [...existing, act] : existing;
+    const chosen = StatusSetting.getSetting();
     try {
         sendGatewayPayload(3, {
-            status: st?.status || "online",
+            status: chosen && chosen !== "online" ? chosen : st?.status || "online",
             since: null,
             activities,
             afk: false,
@@ -332,7 +335,8 @@ function updateActiveProfile(patch: Partial<RpcProfile>): void {
     if (!current) return;
     settings.store.profiles = getProfiles().map(p => (p.id === current.id ? { ...p, ...patch } : p));
     startTimestampLoop();
-    pushPresence();
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(pushPresence, 1000);
 }
 
 function migrateProfiles(): void {
@@ -421,7 +425,7 @@ const settings = definePluginSettings({
             if (prof) {
                 const actType = prof.type ?? ActivityType.PLAYING;
                 const tsMode = prof.timestampMode ?? TimestampMode.NONE;
-                const previewAct = buildActivity(prof);
+                const previewAct = buildActivity(prof, false);
                 const previewLines: Equicord.UiNode[] = previewAct
                     ? [
                         { type: "text", text: `${ACTIVITY_TYPE_LABELS[actType] ?? "Playing"} ${previewAct.name}`, weight: 600 },
@@ -677,6 +681,7 @@ definePlugin({
     stop() {
         active = false;
         stopTimestampLoop();
+        clearTimeout(pushTimer);
         if (lastInjectedSignature) {
             pushPresence(true);
         }

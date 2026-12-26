@@ -83,6 +83,7 @@ const cleanups: (() => void)[] = [];
 
 const settings = definePluginSettings({
     localThumbnails: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         default: false,
         description: "Generate file thumbnails locally instead of using an external service (placeholder.nin0.dev). Not compatible with mobile. Toggling this option will not affect existing favorites.",

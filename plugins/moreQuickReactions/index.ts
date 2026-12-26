@@ -30,6 +30,7 @@ const settings = definePluginSettings({
         default: true,
     },
     rows: {
+        hidden: true,
         description: "Rows of quick reactions to display",
         type: OptionType.SLIDER,
         default: 2,
@@ -50,6 +51,7 @@ const settings = definePluginSettings({
         default: false,
     },
     scroll: {
+        hidden: true,
         description: "Enable scrolling the list of emojis",
         type: OptionType.BOOLEAN,
         default: true,

@@ -569,8 +569,8 @@ function openUserEditModal(userId: string): void {
         ],
         async onAction(action, value) {
             const text = value ?? "";
-            if (action === "tab") {
-                tab = text as Tab;
+            if (action.startsWith("tab:")) {
+                tab = action.slice(4) as Tab;
             } else if (action === "save") {
                 const next = { ...override };
                 for (const key of ["username", "pronouns", "avatarUrl", "bannerUrl"] as const) next[key] = next[key].trim();

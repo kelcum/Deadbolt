@@ -37,6 +37,7 @@ const settings = definePluginSettings({
         restartNeeded: true,
     },
     channelStyle: {
+        hidden: true,
         description: "The style used to display hidden channels.",
         type: OptionType.SELECT,
         options: [
