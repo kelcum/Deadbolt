@@ -4,7 +4,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::log;
 
@@ -26,7 +26,7 @@ use macho::patch;
 use pe::patch;
 
 const POLL: Duration = Duration::from_secs(1);
-const RETRY: Duration = Duration::from_secs(60);
+const RETRY: Duration = Duration::from_secs(5);
 const RECORD_MAX: u64 = 4 << 10;
 
 pub enum Patched {
@@ -49,7 +49,7 @@ pub fn start(lib: Result<PathBuf, &'static str>) -> String {
         let mut seen = None;
         let mut failed = None;
         loop {
-            let stamp = std::fs::metadata(&record).and_then(|meta| meta.modified()).ok();
+            let stamp = stamp(&record, &lib);
             if stamp.is_some() && stamp != seen {
                 match repatch(&root, &running, &record, &lib) {
                     Ok(done) => {
@@ -60,7 +60,7 @@ pub fn start(lib: Result<PathBuf, &'static str>) -> String {
                     }
                     Err(err) => {
                         if failed != stamp {
-                            log(&format!("repatch: {err}, trying again every minute"));
+                            log(&format!("repatch: {err}, trying again every 5 seconds"));
                             failed = stamp;
                         }
                         std::thread::sleep(RETRY);
@@ -72,6 +72,11 @@ pub fn start(lib: Result<PathBuf, &'static str>) -> String {
         }
     });
     watched
+}
+
+fn stamp(record: &Path, lib: &Path) -> Option<(SystemTime, SystemTime)> {
+    let modified = |path| std::fs::metadata(path).and_then(|meta| meta.modified()).ok();
+    Some((modified(record)?, modified(lib)?))
 }
 
 fn read_bounded(path: &Path, max: u64) -> Result<String, String> {
@@ -222,6 +227,38 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("version.dll")).unwrap(), b"loader bytes");
         assert!(dir.join(load_config::BRANDING_RECORD).is_file());
         assert_eq!(repatch(&root, &running, &record, &root.join("lib")), Ok(None));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_waiting_version_gets_a_loader_that_was_updated_after_it() {
+        let root = root_with("updated-loader", "next = \"2.0.2\"\n");
+        let dir = root.join("phoenix-2.0.2");
+        let (running, lib) = (root.join("phoenix-2.0.1"), root.join("lib"));
+        let record = root.join("install-state/phoenix.toml");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("discord-packaging.json"),
+            r#"{"runtime_executable":"DiscordCanary.exe"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("DiscordCanary.exe"),
+            load_config::tests::discord_exe(load_config::tests::BUILD, 0x3010, 0x0800),
+        )
+        .unwrap();
+        std::fs::write(&lib, b"loader bytes").unwrap();
+        assert!(repatch(&root, &running, &record, &lib).is_ok());
+        let seen = stamp(&record, &lib);
+        assert!(seen.is_some());
+        assert_eq!(stamp(&record, &lib), seen);
+
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&lib, b"newer loader").unwrap();
+        assert_ne!(stamp(&record, &lib), seen);
+        assert!(repatch(&root, &running, &record, &lib).is_ok());
+        assert_eq!(std::fs::read(dir.join("version.dll")).unwrap(), b"newer loader");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
