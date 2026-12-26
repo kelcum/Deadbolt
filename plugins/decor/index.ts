@@ -4,6 +4,7 @@ import { UserStore } from "@api/Stores";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
+import { avatarUrlFor } from "@utils/mentionAccessory";
 import { confirmAction, openModal } from "@utils/modal";
 import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -32,8 +33,7 @@ interface DecorPreset {
     authorIds?: string[];
 }
 
-let userDecorations: Record<string, string> = {};
-const fetchedAt = new Map<string, number>();
+const nextFetch = new Map<string, number>();
 const fetchQueue = new Set<string>();
 let fetchTimer: number | undefined;
 let cdnUrl = DEFAULT_CDN_URL;
@@ -115,12 +115,13 @@ async function fetchDecorUsers(ids: string[]): Promise<void> {
         const map = await res.json<Record<string, string | null>>();
         if (map && typeof map === "object") {
             const now = Date.now();
+            const images: Record<string, string | null> = {};
             for (const uid of ids) {
-                fetchedAt.set(uid, now);
+                nextFetch.set(uid, now + DECORATION_FETCH_COOLDOWN);
                 const asset = map[uid];
-                if (typeof asset === "string" && asset) userDecorations[uid] = asset;
-                else delete userDecorations[uid];
+                images[uid] = typeof asset === "string" && asset ? decorateUrl(asset) : null;
             }
+            equicord.native.setMemberDecorations?.(images);
         }
     } catch (e) {
         log.error("Failed to fetch Decor users", e);
@@ -146,15 +147,16 @@ async function fetchOwnDecorations(): Promise<void> {
 
 function queueUserFetch(userId: string, force = false): void {
     if (!userId || !active) return;
-    const last = fetchedAt.get(userId);
-    if (!force && last && Date.now() - last < DECORATION_FETCH_COOLDOWN) return;
+    const now = Date.now();
+    if (!force && (nextFetch.get(userId) ?? 0) > now) return;
+    nextFetch.set(userId, now + 60_000);
     fetchQueue.add(userId);
     if (fetchTimer === undefined) {
         fetchTimer = setTimeout(() => {
             fetchTimer = undefined;
             const batch = [...fetchQueue];
             fetchQueue.clear();
-            if (batch.length) void fetchDecorUsers(batch);
+            for (let i = 0; i < batch.length; i += 50) void fetchDecorUsers(batch.slice(i, i + 50));
         }, 300);
     }
 }
@@ -172,7 +174,6 @@ async function loadPresets(): Promise<void> {
 
 async function selectDecoration(decoration: Decoration | null): Promise<void> {
     if (selectedDecoration === decoration) return;
-    selectedDecoration = decoration;
     const boundary = `----EquicordDecor${Date.now().toString(36)}`;
     const body =
         `--${boundary}\r\n` +
@@ -180,18 +181,19 @@ async function selectDecoration(decoration: Decoration | null): Promise<void> {
         `${decoration?.hash ?? "null"}\r\n` +
         `--${boundary}--\r\n`;
     const meId = UserStore.getCurrentUser()?.id || "";
-    if (meId) {
-        if (decoration) userDecorations[meId] = decorationToAsset(decoration);
-        else delete userDecorations[meId];
-        fetchedAt.set(meId, Date.now());
-    }
+    if (!meId) return;
     try {
         await fetchAuthApi("/users/@me/decoration", {
             method: "PUT",
             headers: { "Content-Type": `multipart/form-data; boundary=${boundary}` },
             body,
         });
+        if (!active || meId !== UserStore.getCurrentUser()?.id) return;
+        selectedDecoration = decoration;
+        nextFetch.set(meId, Date.now() + DECORATION_FETCH_COOLDOWN);
+        equicord.native.setMemberDecorations?.({ [meId]: decoration ? decorateUrl(decorationToAsset(decoration)) : null });
     } catch (e) {
+        showToast?.("Could not update decoration", "danger");
         log.error("Failed to set Decor decoration", e);
     }
 }
@@ -235,7 +237,8 @@ function openChangeDecorationModal(): void {
         const own = ownDecorations.filter(d => !presetHashes.has(d.hash));
         const activePreset = presets.find(p => p.id === current?.presetId);
         const author = current?.authorId ? UserStore.getUser(current.authorId) : undefined;
-        const meId = UserStore.getCurrentUser()?.id;
+        const me = UserStore.getCurrentUser();
+        const avatar = me?.id ? avatarUrlFor(me.id, me) : undefined;
 
         const sections: Equicord.UiNode[] = [
             { type: "heading", title: "Your Decorations" },
@@ -281,12 +284,14 @@ function openChangeDecorationModal(): void {
                     width: 200,
                     children: [
                         {
-                            type: "stack",
+                            type: "row",
+                            height: 96,
                             align: "center",
-                            children: [
-                                { type: "avatar", userId: meId, size: 80 },
-                                ...(current ? [{ type: "image" as const, src: decorateUrl(decorationToAsset(current)), size: 96 }] : []),
-                            ],
+                            justify: "center",
+                            children: [{
+                                type: "avatar", userId: me?.id, name: avatar?.name, src: avatar?.url, size: 80,
+                                decorationSrc: current ? decorateUrl(decorationToAsset(current)) : undefined,
+                            }],
                         },
                         ...(activePreset ? [{ type: "heading" as const, title: `Part of the ${activePreset.name} Preset` }] : []),
                         ...(current?.alt ? [{ type: "text" as const, text: current.alt, weight: 600 }] : []),
@@ -435,13 +440,18 @@ definePlugin({
             fetchTimer = undefined;
         }
         fetchQueue.clear();
-        fetchedAt.clear();
-        userDecorations = {};
+        nextFetch.clear();
+        equicord.native.setMemberDecorations?.(null);
         presets = [];
         ownDecorations = [];
         selectedDecoration = null;
         cdnUrl = DEFAULT_CDN_URL;
         clientId = DEFAULT_CLIENT_ID;
+    },
+
+    renderMemberListDecorator({ user, type }) {
+        if (type === "guild" && user?.id) queueUserFetch(user.id);
+        return null;
     },
 
     gateway: {

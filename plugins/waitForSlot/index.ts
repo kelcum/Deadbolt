@@ -10,10 +10,9 @@ import definePlugin, { OptionType } from "@utils/types";
 const NOTIFICATION_AUDIO_URL = "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/waitForSlot/notification.mp3";
 
 let waitingChannelId: string | null = null;
-let waitingChannelMeta: Record<string, any> | null = null;
+let noticeChannelId: string | null = null;
 let activeNoticeId: string | null = null;
 let notifPlayer: Equicord.AudioPlayer | null = null;
-let running = false;
 
 function disposeNotifPlayer(): void {
     if (!notifPlayer) return;
@@ -33,21 +32,22 @@ function joinVoice(channel: Record<string, any>) {
     });
 }
 
-function setWaitingChannel(channelId: string | null, meta?: Record<string, any> | null) {
-    waitingChannelId = channelId;
-    waitingChannelMeta = channelId ? (meta ?? ChannelStore.getChannel(channelId) ?? waitingChannelMeta) : null;
+function dismissPrompt() {
+    if (activeNoticeId) dismissNotice(activeNoticeId);
+    activeNoticeId = null;
+    noticeChannelId = null;
 }
 
 function checkWaitingChannel(): void {
     if (!waitingChannelId) return;
     const me = UserStore.getCurrentUser();
     if (me?.id && VoiceStateStore.getVoiceStateForUser(me.id)?.channel_id === waitingChannelId) {
-        setWaitingChannel(null);
+        waitingChannelId = null;
         return;
     }
-    const ch = ChannelStore.getChannel(waitingChannelId) ?? waitingChannelMeta;
-    if (!ch) {
-        setWaitingChannel(null);
+    const ch = ChannelStore.getChannel(waitingChannelId);
+    if (!ch?.user_limit) {
+        waitingChannelId = null;
         return;
     }
     const limit = Number(ch.user_limit ?? 0);
@@ -55,7 +55,7 @@ function checkWaitingChannel(): void {
     if (limit > 0 && occupants.length >= limit) return;
 
     const targetId = waitingChannelId;
-    setWaitingChannel(null);
+    waitingChannelId = null;
     if (settings.store.notificationSound) {
         disposeNotifPlayer();
         notifPlayer = playAudio(NOTIFICATION_AUDIO_URL);
@@ -63,49 +63,50 @@ function checkWaitingChannel(): void {
     if (settings.store.autoJoin) {
         joinVoice(ch);
     } else {
-        if (activeNoticeId) {
-            dismissNotice(activeNoticeId);
-            activeNoticeId = null;
-        }
+        dismissPrompt();
+        noticeChannelId = targetId;
         const noticeId = showNotice({
             message: `Hey, someone just left #${ch.name || targetId} and there's a spot for you now!`,
             buttonText: "Join",
             callback() {
-                dismissNotice(noticeId);
-                if (activeNoticeId === noticeId) activeNoticeId = null;
-                joinVoice(ch);
+                if (activeNoticeId !== noticeId) return;
+                dismissPrompt();
+                const target = ChannelStore.getChannel(targetId);
+                if (!target) return;
+                if (promptIfFull(targetId)) return;
+                joinVoice(target);
             },
         });
         activeNoticeId = noticeId;
     }
 }
 
-function promptIfFull(channelId: string): void {
-    if (!channelId || waitingChannelId === channelId) return;
+function promptIfFull(channelId: string): boolean {
     const ch = ChannelStore.getChannel(channelId);
-    if (!ch || Number(ch.type) !== 2 || !ch.guild_id) return;
-    if (PermissionStore.can(PermissionsBits.MOVE_MEMBERS, ch)) return;
+    if (!ch || Number(ch.type) !== 2 || !ch.guild_id) return false;
+    if (PermissionStore.can(PermissionsBits.MOVE_MEMBERS, ch)) return false;
     const limit = Number(ch.user_limit ?? 0);
-    if (!limit) return;
+    if (!limit) return false;
     const me = UserStore.getCurrentUser();
     const occupants = VoiceStateStore.getVoiceStatesForChannel(channelId);
-    if (me?.id && occupants.some(o => o?.user_id === me.id)) return;
-    if (occupants.length < limit) return;
+    if (me?.id && occupants.some(o => o?.user_id === me.id)) return false;
+    if (occupants.length < limit) return false;
 
-    if (activeNoticeId) {
-        dismissNotice(activeNoticeId);
-        activeNoticeId = null;
-    }
+    if (waitingChannelId === channelId) return true;
+    dismissPrompt();
+    noticeChannelId = channelId;
     const noticeId = showNotice({
         message: `Voice channel ${ch.name || channelId} is full. Wait for a slot?`,
         buttonText: "Wait",
         callback() {
-            dismissNotice(noticeId);
-            if (activeNoticeId === noticeId) activeNoticeId = null;
-            setWaitingChannel(channelId);
+            if (activeNoticeId !== noticeId) return;
+            dismissPrompt();
+            waitingChannelId = channelId;
+            checkWaitingChannel();
         },
     });
     activeNoticeId = noticeId;
+    return true;
 }
 
 const settings = definePluginSettings({
@@ -130,7 +131,11 @@ const ChannelContext: NavContextMenuPatchCallback = (children, { channelId }) =>
     children.splice(-1, 0, {
         id: "vc-wait-for-slot",
         label: isWaiting ? "Leave Queue" : "Join Queue",
-        onClick: () => setWaitingChannel(isWaiting ? null : channelId, ch),
+        onClick() {
+            dismissPrompt();
+            waitingChannelId = isWaiting ? null : channelId;
+            checkWaitingChannel();
+        },
     });
 };
 
@@ -145,25 +150,21 @@ definePlugin({
         "channel-context": ChannelContext,
     },
 
-    start() {
-        running = true;
-    },
-
     stop() {
-        running = false;
         disposeNotifPlayer();
-        if (activeNoticeId) {
-            dismissNotice(activeNoticeId);
-            activeNoticeId = null;
-        }
+        dismissPrompt();
         waitingChannelId = null;
-        waitingChannelMeta = null;
     },
 
     gateway: {
+        READY() {
+            dismissPrompt();
+            waitingChannelId = null;
+        },
         CHANNEL_DELETE(ch: { id?: string }) {
+            if (ch?.id === noticeChannelId) dismissPrompt();
             if (waitingChannelId && ch?.id === waitingChannelId) {
-                setWaitingChannel(null);
+                waitingChannelId = null;
             }
         },
         CHANNEL_UPDATE(ch: { id?: string }) {
@@ -176,11 +177,9 @@ definePlugin({
         },
     },
 
-    gatewaySend: {
+    gatewaySendBefore: {
         VOICE_STATE_UPDATE(data: { channel_id?: string | null }) {
-            if (typeof data?.channel_id === "string") {
-                promptIfFull(data.channel_id);
-            }
+            if (typeof data?.channel_id === "string" && promptIfFull(data.channel_id)) return false;
         },
     },
 });

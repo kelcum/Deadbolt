@@ -88,12 +88,17 @@ fn locate(image: &Image) -> Result<Found, String> {
 
 extern "C-unwind" fn open_url_detour(url: *const u8, len: usize, app: *mut c_void) {
     // SAFETY: Phoenix passes the &str it is about to open.
-    if std::str::from_utf8(unsafe { std::slice::from_raw_parts(url, len) }).is_ok_and(cloud::take_redirect) {
+    let link = std::str::from_utf8(unsafe { std::slice::from_raw_parts(url, len) }).ok();
+    if link.is_some_and(cloud::take_redirect) {
         return;
     }
     // SAFETY: set before the entry is patched.
     let original: Open = unsafe { std::mem::transmute(OPEN_URL_TRAMP.load(Ordering::Acquire)) };
-    original(url, len, app);
+    if let Some(target) = link.and_then(super::open_in_app::rewrite) {
+        original(target.as_ptr(), target.len(), app);
+    } else {
+        original(url, len, app);
+    }
 }
 
 pub(crate) fn open(query: &str) -> bool {

@@ -308,26 +308,30 @@ function getMessageContent(message: Record<string, any>): string | undefined {
         || message.embeds?.find((embed: { type: string }) => embed.type === "auto_moderation_message")?.description;
 }
 
-const messageCtxPatch: NavContextMenuPatchCallback = (children, { channelId, messageId }) => {
+const messageCtxPatch: NavContextMenuPatchCallback = (children, { channelId, messageId, selectedText }) => {
     const message = channelId && messageId ? MessageStore.getMessage(channelId, messageId) : undefined;
-    if (message && !getMessageContent(message)) return;
+    const selection = selectedText?.trim() ? selectedText : undefined;
+    if (!selection && message && !getMessageContent(message)) return;
     const group = findGroupChildrenByChildId("copy-text", children);
     if (!group) return;
     group.splice(group.findIndex(row => row.id === "copy-text") + 1, 0, {
         id: "vc-trans",
         label: "Translate",
         icon: ICON,
-        onClick: translateMessage,
-    } as Equicord.ContextMenuRow);
+        onClick: event => translateMessage(event, selection),
+    });
 };
 
-async function translateMessage(event: Equicord.UiClickEvent) {
+async function translateMessage(event: Equicord.UiClickEvent, selection?: string) {
     const { channelId, messageId } = event;
     if (!channelId || !messageId) return;
     try {
-        const message = await getContextMessage(event);
-        if (!message) return;
-        const text = getMessageContent(message);
+        let text = selection;
+        if (!text) {
+            const message = await getContextMessage(event);
+            if (!message) return;
+            text = getMessageContent(message);
+        }
         if (!text?.trim()) return;
         const result = await translateTextWithMeta(text, settings.store.receivedInput, settings.store.receivedOutput);
         if (!running) return;

@@ -58,13 +58,14 @@ function playNotificationIfForced(): void {
     playAudio("message1");
 }
 
-function hydrateFromStores(): void {
-    const me = UserStore.getCurrentUser();
-    if (typeof me?.id === "string") selfId = me.id;
-    for (const ch of ChannelStore.getChannels()) {
+function recordDms(channels: { id?: string; type?: number }[]): void {
+    for (const ch of channels) {
         if (typeof ch?.id === "string" && (ch.type === 1 || ch.type === 3)) {
             dmTypes.set(ch.id, ch.type);
         }
+    }
+    for (const { channel_id } of equicord.stores.unreadChannels()) {
+        if (dmTypes.has(channel_id)) unreadDms.add(channel_id);
     }
 }
 
@@ -78,7 +79,8 @@ definePlugin({
     settings,
 
     start() {
-        hydrateFromStores();
+        selfId = UserStore.getCurrentUser()?.id ?? null;
+        recordDms(ChannelStore.getChannels());
     },
 
     stop() {
@@ -89,16 +91,13 @@ definePlugin({
 
     gateway: {
         READY(data: { user?: { id?: string }; private_channels?: { id?: string; type?: number }[] }) {
-            if (typeof data?.user?.id === "string") selfId = data.user.id;
+            selfId = data?.user?.id ?? null;
             dmTypes.clear();
             unreadDms.clear();
-            if (Array.isArray(data?.private_channels)) {
-                for (const ch of data.private_channels) {
-                    if (typeof ch?.id === "string" && (ch.type === 1 || ch.type === 3)) {
-                        dmTypes.set(ch.id, ch.type);
-                    }
-                }
-            }
+            if (Array.isArray(data?.private_channels)) recordDms(data.private_channels);
+        },
+        READY_SUPPLEMENTAL(data: { lazy_private_channels?: { id?: string; type?: number }[] }) {
+            if (Array.isArray(data?.lazy_private_channels)) recordDms(data.lazy_private_channels);
         },
         CHANNEL_CREATE(ch: { id?: string; type?: number }) {
             if (typeof ch?.id === "string" && (ch.type === 1 || ch.type === 3)) {
@@ -133,6 +132,8 @@ definePlugin({
             if (chType !== 1 && chType !== 3) return;
             if (chType === 1 && settings.store.channelToAffect === "group_dm") return;
             if (chType === 3 && settings.store.channelToAffect === "user_dm") return;
+            const repeat = unreadDms.has(msg.channel_id);
+            unreadDms.add(msg.channel_id);
             if (parseIgnored().has(msg.author.id)) {
                 playNotificationIfForced();
                 return;
@@ -151,12 +152,10 @@ definePlugin({
                 return;
             }
 
-            if (unreadDms.has(msg.channel_id)) {
-                // Suppress repeat audio pings on subsequent unread DM messages.
+            if (repeat) {
                 msg.flags = (Number(msg.flags) || 0) | SILENT_FLAG;
                 return msg;
             }
-            unreadDms.add(msg.channel_id);
             playNotificationIfForced();
         },
     },

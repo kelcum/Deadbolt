@@ -1,13 +1,23 @@
 import { addKeyListener, type KeyboardEvent, removeKeyListener } from "@api/Keyboard";
 import { plugins } from "@api/PluginManager";
 import { definePluginSettings, migrateSettingFromStorage, Settings } from "@api/Settings";
+import { GuildStore } from "@api/Stores";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import { openModal } from "@utils/modal";
-import { getDebugInfo, openExternal, relaunch, showToast } from "@utils/native";
+import { checkForUpdates, getDebugInfo, openEquicordSettings, openExternal, openSettingsFolder, relaunch, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const DEFAULT_HOTKEY = ["Control", "Shift", "P"];
+const pages = new Map([
+    ["Open Equicord tab", "Equicord"],
+    ["Open Plugin tab", "Plugins"],
+    ["Open Themes tab", "Themes"],
+    ["Open Updater tab", "Updater"],
+    ["Open Cloud tab", "Cloud"],
+    ["Open Backup & Restore tab", "Backup & Restore"],
+    ["Open Quick CSS File", "QuickCSS"],
+]);
 
 function getHotkey(): string[] {
     const keys = settings.store.hotkey;
@@ -61,7 +71,18 @@ const settings = definePluginSettings({
 let modal: Equicord.CustomModalHandle | undefined;
 let navigate: ((key: string) => void) | undefined;
 
+function closePalette() {
+    modal?.close();
+    modal = undefined;
+    navigate = undefined;
+}
+
 function onKeyDown(event: KeyboardEvent) {
+    if (modal && event.key === "Escape") {
+        event.preventDefault();
+        closePalette();
+        return;
+    }
     if (navigate && ["ArrowUp", "ArrowDown", "Enter"].includes(event.key)) {
         event.preventDefault();
         navigate(event.key);
@@ -72,30 +93,36 @@ function onKeyDown(event: KeyboardEvent) {
     const keys = getHotkey().map(key => key.toLowerCase());
     if (!keys.includes(event.key.toLowerCase()) || !keys.every(key => modifiers[key] ?? key === event.key.toLowerCase())) return;
     event.preventDefault();
-    let choices = ["Copy Git Info", "Open in Browser", "Open in Github", "Quick Fetch", "Restart Client", "Toggle Plugin"];
+    let choices = [
+        ...pages.keys(), "Open Settings Folder", "Check for Updates", "Navigate to Server",
+        "Copy Git Info", "Open in Browser", "Open in Github", "Quick Fetch", "Restart Client", "Toggle Plugin",
+    ];
+    let servers: string[] | undefined;
     let selected = 0;
     let query = "";
     let plugin = "";
     let prompt = "";
-    let filtered = choices;
+    let filtered: number[] = [];
     function render(): Equicord.UiNode {
-        filtered = choices.filter(label => label.toLowerCase().includes(query.toLowerCase()));
+        const search = query.toLowerCase();
+        filtered = choices.flatMap((label, index) => label.toLowerCase().includes(search) ? [index] : []);
         const start = Math.max(0, selected - 19);
         return {
             type: "stack", gap: 6, children: [
                 { type: "input", id: "query", action: "search", value: query, placeholder: prompt || "Search the Command Palette" },
-                ...filtered.slice(start, start + 20).map((label, i): Equicord.UiNode => ({
-                    type: "button", id: String(i), action: String(start + i), label,
+                ...filtered.slice(start, start + 20).map((index, i): Equicord.UiNode => ({
+                    type: "button", id: String(i), action: String(start + i), label: choices[index],
                     active: selected === start + i, disabled: !settings.store.allowMouseControl, variant: "secondary",
                 })),
             ],
         };
     }
-    async function choose(label: string) {
+    async function choose(index: number) {
+        const label = choices[index];
         if (!prompt && !label) return;
         if (prompt) {
             const fetchText = prompt.startsWith("Enter URL");
-            modal?.close();
+            closePalette();
             try {
                 const url = new URL(query.trim().replace(/^(?:https?:\/\/)?([\w-]+\.)/i, "https://$1"));
                 if (url.protocol !== "https:") throw new Error();
@@ -109,21 +136,34 @@ function onKeyDown(event: KeyboardEvent) {
             }
             return;
         }
+        if (servers) {
+            closePalette();
+            openExternal?.(`discord://-/channels/${servers[index]}`);
+            return;
+        }
         if (plugin) {
-            modal?.close();
+            closePalette();
             Settings.plugins[plugin].enabled = label === "Enable";
             return;
         }
         if (choices !== commands) {
             plugin = label;
             choices = ["Enable", "Disable"];
+        } else if (label === "Navigate to Server") {
+            const guilds = GuildStore.getGuilds().filter(guild => guild.name);
+            servers = guilds.map(guild => guild.id);
+            choices = guilds.map(guild => guild.name);
         } else if (label === "Toggle Plugin") {
             choices = Object.keys(plugins).filter(name => !plugins[name].required).sort();
         } else if (label === "Open in Browser" || label === "Quick Fetch") {
             prompt = label === "Quick Fetch" ? "Enter URL to fetch (GET only)" : "Enter a URL";
             choices = [];
         } else {
-            modal?.close();
+            closePalette();
+            if (label === "Open Settings Folder") openSettingsFolder?.();
+            if (label === "Check for Updates") checkForUpdates?.();
+            const page = label === "Check for Updates" ? "Updater" : pages.get(label);
+            if (page && !openEquicordSettings?.(page)) showToast?.(`Could not open ${page}.`, "danger");
             if (label === "Restart Client") relaunch?.();
             if (label === "Open in Github") openExternal?.("https://github.com/Equicord/Equicord-2");
             if (label === "Copy Git Info") {
@@ -174,9 +214,7 @@ definePlugin({
     },
     stop() {
         removeKeyListener("keydown", onKeyDown);
-        modal?.close();
-        modal = undefined;
-        navigate = undefined;
+        closePalette();
     },
 });
 

@@ -73,7 +73,7 @@ fn collect(folder: &Path, name: &str, files: &mut Vec<(String, PathBuf)>, bytes:
     Ok(())
 }
 
-fn crc32(data: &[u8]) -> u32 {
+pub(crate) fn crc32(previous: u32, data: &[u8]) -> u32 {
     static TABLE: [u32; 256] = {
         let mut table = [0; 256];
         let mut i = 0;
@@ -88,46 +88,71 @@ fn crc32(data: &[u8]) -> u32 {
         }
         table
     };
-    !data.iter().fold(!0, |crc: u32, &byte| {
+    !data.iter().fold(!previous, |crc: u32, &byte| {
         crc >> 8 ^ TABLE[((crc ^ byte as u32) & 0xff) as usize]
     })
 }
 
-pub(crate) fn zip(files: &[(String, Vec<u8>)], level: u8) -> Vec<u8> {
-    const UTF8_NAMES: u16 = 0x800;
-    const DEFLATE: u16 = 8;
-    const JANUARY_1980: u32 = 0x0021_0000;
-    let (mut out, mut directory) = (Vec::new(), Vec::new());
-    for (name, data) in files {
-        let offset = out.len() as u32;
-        let packed = miniz_oxide::deflate::compress_to_vec(data, level);
-        let mut header = Vec::new();
-        for half in [20, UTF8_NAMES, DEFLATE] {
+#[derive(Default)]
+pub(crate) struct ZipDirectory {
+    entries: Vec<u8>,
+    count: u16,
+}
+
+impl ZipDirectory {
+    pub(crate) const LOCAL_HEADER_SIZE: u64 = 30;
+
+    pub(crate) fn entry(&mut self, name: &str, offset: u32, crc: u32, size: u32, deflated: Option<u32>) -> Vec<u8> {
+        const UTF8_NAMES: u16 = 0x800;
+        const JANUARY_1980: u32 = 0x0021_0000;
+        let mut header = b"PK\x03\x04".to_vec();
+        let method = if deflated.is_some() { 8 } else { 0 };
+        for half in [20, UTF8_NAMES, method] {
             header.extend(half.to_le_bytes());
         }
-        for word in [JANUARY_1980, crc32(data), packed.len() as u32, data.len() as u32] {
+        for word in [JANUARY_1980, crc, deflated.unwrap_or(size), size] {
             header.extend(word.to_le_bytes());
         }
         header.extend((name.len() as u16).to_le_bytes());
         header.extend([0; 2]);
-        out.extend(b"PK\x03\x04");
-        out.extend(&header);
-        out.extend(name.as_bytes());
-        out.extend(packed);
-        directory.extend(b"PK\x01\x02\x14\x00");
-        directory.extend(&header);
-        directory.extend([0; 10]);
-        directory.extend(offset.to_le_bytes());
-        directory.extend(name.as_bytes());
+        self.entries.extend(b"PK\x01\x02\x14\x00");
+        self.entries.extend(&header[4..]);
+        self.entries.extend([0; 10]);
+        self.entries.extend(offset.to_le_bytes());
+        self.entries.extend(name.as_bytes());
+        self.count += 1;
+        header.extend(name.as_bytes());
+        header
     }
-    let (offset, count) = (out.len() as u32, files.len() as u16);
-    out.extend(&directory);
-    out.extend(b"PK\x05\x06\0\0\0\0");
-    out.extend(count.to_le_bytes());
-    out.extend(count.to_le_bytes());
-    out.extend((directory.len() as u32).to_le_bytes());
-    out.extend(offset.to_le_bytes());
-    out.extend([0; 2]);
+
+    pub(crate) fn finish(self, offset: u32) -> Vec<u8> {
+        let mut out = self.entries;
+        let size = out.len() as u32;
+        out.extend(b"PK\x05\x06\0\0\0\0");
+        out.extend(self.count.to_le_bytes());
+        out.extend(self.count.to_le_bytes());
+        out.extend(size.to_le_bytes());
+        out.extend(offset.to_le_bytes());
+        out.extend([0; 2]);
+        out
+    }
+}
+
+pub(crate) fn zip(files: &[(String, Vec<u8>)], level: u8) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut directory = ZipDirectory::default();
+    for (name, data) in files {
+        let packed = miniz_oxide::deflate::compress_to_vec(data, level);
+        out.extend(directory.entry(
+            name,
+            out.len() as u32,
+            crc32(0, data),
+            data.len() as u32,
+            Some(packed.len() as u32),
+        ));
+        out.extend(packed);
+    }
+    out.extend(directory.finish(out.len() as u32));
     out
 }
 
@@ -196,6 +221,45 @@ extern "C-unwind" fn stage_detour(paths: *const RawPath, count: usize) -> Staged
         }
     }
     original(paths.as_ptr(), paths.len())
+}
+
+/// Stage an editor export through the same path as a file picker selection.
+/// The caller holds the live ChatPaneView and its Context for this update.
+pub(crate) unsafe fn add_generated(pane: *mut c_void, cx: *mut c_void, path: &str) -> bool {
+    use crate::components::gpui::allocate;
+    let target = ADD.load(Ordering::Acquire);
+    if target == 0 || path.is_empty() || !cfg!(all(windows, target_arch = "x86_64")) {
+        return false;
+    }
+    let item = allocate(align_of::<RawPath>(), size_of::<RawPath>()).cast::<RawPath>();
+    if item.is_null() {
+        return false;
+    }
+    let bytes = allocate(1, path.len());
+    if bytes.is_null() {
+        return false;
+    }
+    // SAFETY: the located add-files routine consumes a Vec<PathBuf>. The
+    // staging hook reads its slice and the host drops both allocations.
+    unsafe {
+        std::ptr::copy_nonoverlapping(path.as_ptr(), bytes, path.len());
+        item.write(RawPath {
+            capacity: path.len(),
+            bytes,
+            len: path.len(),
+            #[cfg(windows)]
+            known_utf8: 1,
+        });
+        let mut paths = [1, item as usize, 1];
+        let add: Add = std::mem::transmute(target);
+        add(
+            pane,
+            paths.as_mut_ptr().cast(),
+            b"file_picker".as_ptr(),
+            b"file_picker".len(),
+            cx,
+        ) != 0
+    }
 }
 
 extern "C-unwind" fn add_detour(

@@ -72,7 +72,7 @@ The answers are kept per build, so the second start of the same build does not s
 ## Plugins
 
 - TypeScript plugins live in `plugins/<name>/index.ts`. `plugins/bundle.ts` bundles each one into a single file in `dist/plugins`, with the manifest written as a comment header. `crates/equicord-loader/build.rs` embeds those files into the library.
-- `bridge/` runs them in QuickJS on one thread of its own (`equicord-js`). `bridge/mod.rs` parses the headers and owns the task queue, `bridge/engine.rs` owns the runtime, with a memory limit, a stack limit and a time limit per task. `bridge/prelude.js` builds the `equicord` object a plugin sees.
+- `bridge/` runs them in QuickJS on one thread of its own (`equicord-js`). `bridge/mod.rs` parses the headers and owns the task queue, `bridge/engine.rs` owns the runtime, with a memory limit, a stack limit and a time limit per task. `bridge/prelude.js` builds the `equicord` object a plugin sees, and `bridge/polyfills.js` adds the web APIs QuickJS lacks.
 - `api/` is what that object reaches: gateway events (`gateway.rs`), Discord's REST API through Phoenix's own HTTP client (`rest.rs`), cached users (`users.rs`), toasts (`notifications.rs`) and the settings store (`settings_model.rs`).
 - A hook that asks plugins before Phoenix goes on (`gatewayBefore`, `onBeforeMessageSend`) holds a Phoenix thread. It waits at most 100 ms, then the data goes through unchanged.
 - `plugins/` (inside the loader) has the native plugins written in Rust (NoTrack, the devtools switch, the build expiry patch) and `natives.rs`, the registry of Rust functions a TypeScript plugin imports from `@utils/native`.

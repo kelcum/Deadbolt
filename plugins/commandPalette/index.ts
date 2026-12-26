@@ -5,13 +5,13 @@ import { isPluginEnabled, plugins } from "@api/PluginManager";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings, Settings } from "@api/Settings";
 import * as Storage from "@api/Storage";
-import { ChannelStore, RelationshipStore, SelectedChannelStore, UserStore, VoiceActions } from "@api/Stores";
+import { ChannelStore, GuildStore, RelationshipStore, SelectedChannelStore, UserStore, VoiceActions } from "@api/Stores";
 import { getLegacyUserSetting, getUserSettingLazy, updateUserSettings } from "@api/UserSettings";
 import { copyToClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
 import { insertTextIntoChatInputBox } from "@utils/discord";
 import { openModal } from "@utils/modal";
-import { getDebugInfo, openChannel, openExternal, relaunch, showToast } from "@utils/native";
+import { getDebugInfo, openChannel, openEquicordSettings, openExternal, relaunch, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 import { calculate } from "./calculator";
@@ -52,6 +52,13 @@ function fuzzyScore(query: string, text: string) {
 
 const DEFAULT_HOTKEY = [getDebugInfo?.()?.os === "macos" ? "meta" : "ctrl", "shift", "p"];
 const saved = Storage.get<string>("hotkey", "").toLowerCase().split("+").map(key => key.trim()).filter(Boolean);
+const settingsPages = ["Equicord", "Plugins", "Themes", "Updater", "Changelog", "Cloud", "Backup & Restore"];
+
+function openSettingsPage(title: string) {
+    if (title !== "QuickCSS") closePalette();
+    if (!openEquicordSettings?.(title)) showToast?.("Could not open " + title + ".", "danger");
+}
+
 const statuses = [["online", "Online"], ["idle", "Idle"], ["dnd", "Do Not Disturb"], ["invisible", "Invisible"]];
 const themes = [["light", "Light"], ["darker", "Ash"], ["dark", "Dark"], ["midnight", "Onyx"]];
 let palette: Equicord.CustomModalHandle | undefined;
@@ -139,6 +146,38 @@ function onKeyDown(event: KeyboardEvent) {
     }
 
     const items: Item[] = [];
+    if (openExternal) {
+        items.push({
+            id: "navigation.home", section: "Navigation", label: "Go Home", keywords: "friends messages",
+            run: () => openExternal?.("discord://-/channels/@me"),
+        }, {
+            id: "navigation.server", section: "Navigation", label: "Go to Server", keywords: "guild jump",
+            page: () => ({
+                placeholder: "Search servers...",
+                items: GuildStore.getGuilds().filter(guild => guild.name).map(guild => ({
+                    label: guild.name,
+                    run: () => openExternal?.(`discord://-/channels/${guild.id}`),
+                })),
+            }),
+        });
+    }
+    if (openEquicordSettings) {
+        items.push({
+            id: "navigation.settings", section: "Navigation", label: "Open Settings Page",
+            page: () => ({
+                placeholder: "Search settings pages...",
+                items: settingsPages.map(label => ({ label, run: () => openSettingsPage(label) })),
+            }),
+        });
+        for (const [id, label, page] of [
+            ["settings", "Open Equicord Settings", "Equicord"],
+            ["quickCss", "Open QuickCSS", "QuickCSS"],
+            ["updater", "Open Updater", "Updater"],
+            ["changelog", "Open Changelog", "Changelog"],
+        ]) {
+            items.push({ id: "equicord." + id, section: "Equicord", label, run: () => openSettingsPage(page) });
+        }
+    }
     const guildId = ChannelStore.getChannel(SelectedChannelStore.getChannelId() ?? "")?.guild_id;
     if (guildId && openChannel) {
         items.push({
@@ -190,16 +229,21 @@ function onKeyDown(event: KeyboardEvent) {
             section: "Discord",
             keywords: "status online idle dnd invisible presence",
             label: "Set Status",
-            page: () => ({
-                placeholder: "Search statuses...",
-                items: statuses.map(([value, label]) => ({
-                    label,
-                    async run() {
-                        await getUserSettingLazy<string>("status", "status").updateSetting(value);
-                        showToast?.("Status set to " + label + ".", "success");
-                    },
-                })),
-            }),
+            page: () => {
+                const status = getUserSettingLazy<string>("status", "status");
+                const current = status.getSetting();
+                return {
+                    placeholder: "Search statuses...",
+                    items: statuses.map(([value, label]) => ({
+                        label,
+                        sublabel: value === current ? "Current" : undefined,
+                        async run() {
+                            await status.updateSetting(value);
+                            showToast?.("Status set to " + label + ".", "success");
+                        },
+                    })),
+                };
+            },
         },
         {
             id: "discord.toggleTheme",
@@ -238,13 +282,14 @@ function onKeyDown(event: KeyboardEvent) {
     function refreshCustomCommands() {
         items.splice(items.findIndex(item => item.id === "custom.create") + 1);
         for (const custom of customCommands) {
-            if (custom.kind !== "message" && custom.kind !== "url") continue;
+            if (custom.kind === "settings" && (!openEquicordSettings || !settingsPages.includes(custom.value))) continue;
             items.push({
                 custom, id: "custom." + custom.id, label: custom.name, section: "Custom",
-                sublabel: custom.kind === "url" ? "Open URL" : "Insert Text in Chat",
+                sublabel: custom.kind === "url" ? "Open URL" : custom.kind === "settings" ? custom.value : "Insert Text in Chat",
                 run() {
                     if (custom.kind === "message") insertTextIntoChatInputBox(custom.value);
-                    else if (/^https?:\/\//i.test(custom.value)) openExternal?.(custom.value);
+                    else if (custom.kind === "settings") openSettingsPage(custom.value);
+                    else if (custom.kind === "url" && /^https?:\/\//i.test(custom.value)) openExternal?.(custom.value);
                 },
             });
         }
@@ -293,10 +338,17 @@ function onKeyDown(event: KeyboardEvent) {
                     { type: "text", text: "Action" },
                     {
                         type: "select", id: "kind", action: "kind", value: draft.kind,
-                        options: [{ value: "url", label: "Open URL" }, { value: "message", label: "Insert Text in Chat" }],
+                        options: [
+                            { value: "url", label: "Open URL" },
+                            { value: "message", label: "Insert Text in Chat" },
+                            ...(openEquicordSettings ? [{ value: "settings", label: "Open Settings Page" }] : []),
+                        ],
                     },
-                    { type: "text", text: url ? "URL" : "Text" },
-                    {
+                    { type: "text", text: url ? "URL" : draft.kind === "settings" ? "Settings Page" : "Text" },
+                    draft.kind === "settings" ? {
+                        type: "select", id: "page", action: "value", value: draft.value,
+                        options: settingsPages.map(label => ({ value: label, label })),
+                    } : {
                         type: "input", id: draft.kind, action: "value", multiline: !url, value: draft.value,
                         placeholder: url ? "https://example.com" : "Text to insert into the chat box",
                     },
@@ -401,7 +453,7 @@ function onKeyDown(event: KeyboardEvent) {
                 results.length ? {
                     type: "scroll",
                     maxHeight: 360,
-                    children: results.map(({ id, label, plugin, answer, section }, index): Equicord.UiNode => {
+                    children: results.map(({ id, label, sublabel, plugin, answer, section }, index): Equicord.UiNode => {
                         if (answer) return {
                             type: "row", gap: 6, wrap: true, align: "center",
                             children: [
@@ -413,12 +465,13 @@ function onKeyDown(event: KeyboardEvent) {
                         };
                         if (!plugin) {
                             const button: Equicord.UiNode = { type: "button", id: String(index), action: String(index), active: selected === index, label, variant: "secondary" };
-                            if (!id) return button;
+                            if (!id && (!sublabel || sublabel === label)) return button;
                             const children: Equicord.UiNode[] = [];
                             if (section && results[index - 1]?.section !== section) children.push({ type: "text", text: section, weight: 600 });
                             children.push(button);
-                            if (aliases[id]) children.push({ type: "text", text: aliases[id], color: "muted" });
-                            if (hotkeys[id]) children.push({ type: "text", text: hotkeys[id].join("+"), color: "muted" });
+                            if (sublabel && sublabel !== label) children.push({ type: "text", text: sublabel, color: "muted" });
+                            if (id && aliases[id]) children.push({ type: "text", text: aliases[id], color: "muted" });
+                            if (id && hotkeys[id]) children.push({ type: "text", text: hotkeys[id].join("+"), color: "muted" });
                             return { type: "stack", gap: 4, children };
                         }
                         return {
@@ -442,8 +495,8 @@ function onKeyDown(event: KeyboardEvent) {
                 draft[action] = value ?? "";
                 return;
             }
-            if (action === "kind" && (value === "message" || value === "url")) {
-                if (draft.kind !== value) draft.value = "";
+            if (action === "kind" && (value === "message" || value === "url" || value === "settings")) {
+                if (draft.kind !== value) draft.value = value === "settings" ? settingsPages[0] : "";
                 draft.kind = value;
                 palette?.update({ body: render() });
                 return;
@@ -660,7 +713,11 @@ function onKeyDown(event: KeyboardEvent) {
             void onAction("cancel");
             return true;
         }
-        if (recipient) return false;
+        if (recipient) {
+            if (key !== "Escape") return false;
+            closePalette();
+            return true;
+        }
         const id = results[selected]?.id;
         if (id && recording) {
             if (key === "Backspace") delete hotkeys[id];
@@ -702,6 +759,8 @@ function onKeyDown(event: KeyboardEvent) {
             query = "";
             selected = 0;
             palette?.update({ title: "Equicord", body: render() });
+        } else if (key === "Escape") {
+            closePalette();
         } else {
             return false;
         }

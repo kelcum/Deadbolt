@@ -5,13 +5,15 @@ use std::sync::OnceLock;
 
 use crate::patches::repatch::load_config::{BRANDING_ICON, BRANDING_RECORD};
 
+pub(crate) mod title;
+
 type Handle = *mut c_void;
 type Event = extern "system" fn(Handle, u32, Handle, i32, i32, u32, u32);
 
 const SHOW: u32 = 0x8002;
 const SET_ICON: u32 = 0x0080;
 // The original browser icon from Equicord, converted to a multi-size Windows icon.
-const ICON: &[u8] = include_bytes!("assets/equicord.ico");
+const ICON: &[u8] = include_bytes!("../assets/equicord.ico");
 static HANDLES: OnceLock<[usize; 2]> = OnceLock::new();
 
 #[repr(C)]

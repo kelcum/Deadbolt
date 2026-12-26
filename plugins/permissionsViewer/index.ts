@@ -1,8 +1,9 @@
-import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
+import { findGroupChildrenByChildId, NavContextMenuPatchCallback, openContextMenu } from "@api/ContextMenu";
 import { addProfileSection } from "@api/ProfileSections";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import { openModal, showAlert } from "@utils/modal";
 import definePlugin, { OptionType } from "@utils/types";
@@ -197,6 +198,7 @@ function openRolesAndUsersPermissionsModal(entries: PermissionEntry[], header: s
                 active: isActive,
                 hover: true,
                 action: `select:${idx}`,
+                contextAction: entry.id ? `context:${idx}` : undefined,
                 children: rowChildren,
             };
         });
@@ -266,7 +268,19 @@ function openRolesAndUsersPermissionsModal(entries: PermissionEntry[], header: s
         title: `${header} Permissions`,
         size: "xl",
         body: buildBody(),
-        onAction(action) {
+        onAction(action, _, pointer) {
+            if (pointer && action.startsWith("context:")) {
+                const entry = entries[Number(action.slice(8))];
+                const id = entry?.id;
+                if (!id || !copyToClipboard) return;
+                const role = entry.kind === "role";
+                openContextMenu(pointer, "pv-copy-id", [{
+                    id: role ? "copy-role-id" : "copy-user-id",
+                    label: role ? "Copy Role ID" : "Copy User ID",
+                    action: () => copyToClipboard?.(id),
+                }]);
+                return;
+            }
             if (action.startsWith("select:")) {
                 const idx = Number(action.slice(7));
                 if (Number.isInteger(idx) && idx >= 0 && idx < entries.length && idx !== selectedIndex) {

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use iced_x86::Register;
 
 use super::clickable_roles::{AnyVtable, type_id};
+use super::leyline::{drop_node, locate_drop_slow};
 use super::locate::{OUTSIDE_DIRECT_AND_SLOT_CALLS, box_pool_click_field, box_pool_make_mut, functions_referencing};
 use crate::api::{SharedString, settings_model};
 use crate::components::gpui::locate::{Base, field_load};
@@ -298,24 +299,7 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
         .ok()
         .map(|field| (make_mut, field))
         .or_else(|| locate_click(image, make_mut, &callers).ok());
-    let drop_slow = unique(
-        image
-            .callees(make_mut, OUTSIDE_DIRECT_AND_SLOT_CALLS)
-            .into_iter()
-            .filter(|&at| {
-                // The panic helper make_mut also calls is as small but never returns.
-                let returns = image
-                    .function_bounds(at)
-                    .is_some_and(|(s, e)| ops::code(image, s, e).iter().any(|insn| insn.op == Op::Return));
-                image
-                    .function_bounds(at)
-                    .is_some_and(|(s, e)| (0x30..0x80).contains(&(e - s)))
-                    && !image.callees(at, OUTSIDE_DIRECT_AND_SLOT_CALLS).is_empty()
-                    && returns
-            })
-            .collect(),
-        "Rc drop_slow",
-    )?;
+    let drop_slow = locate_drop_slow(image, make_mut)?;
 
     let svl_calls = image.callees(simple_view_layout, OUTSIDE_DIRECT_AND_SLOT_CALLS);
     let ah_calls = image.callees(advanced_header, OUTSIDE_DIRECT_AND_SLOT_CALLS);
@@ -371,23 +355,6 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
         set_id,
         append_child,
     })
-}
-
-fn drop_node(drop_slow: usize, mut node: usize) {
-    if node == 0 {
-        return;
-    }
-    // SAFETY: `node` is an owned leyline `Rc` box whose strong count sits at offset 0; when it reaches 0,
-    // `drop_slow(&mut node)` runs its drop glue and releases the box.
-    unsafe {
-        let strong = node as *mut usize;
-        let next = strong.read().saturating_sub(1);
-        strong.write(next);
-        if next == 0 {
-            let slow: extern "C-unwind" fn(*mut usize) = std::mem::transmute(drop_slow);
-            slow(&mut node);
-        }
-    }
 }
 
 fn make_clickable(targets: &Targets, node: &mut usize) {

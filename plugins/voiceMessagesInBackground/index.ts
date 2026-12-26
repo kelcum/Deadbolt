@@ -1,6 +1,7 @@
 import { createAudioPlayer } from "@api/AudioPlayer";
 import { ChannelStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
@@ -85,6 +86,7 @@ function findVoiceMeta(msg: Record<string, any> | undefined, fallbackChannelId?:
 }
 
 function stopPlayback(): void {
+    closeControls();
     clearEndTimer();
     if (!active) return;
     try {
@@ -128,6 +130,80 @@ function togglePlayback(): void {
         active.paused = true;
         clearEndTimer();
     }
+    if (active) controls?.update({ body: playerBody(active) });
+}
+
+const speeds = [0.5, 0.75, 1, 1.25, 1.5, 2];
+let controls: Equicord.CustomModalHandle | undefined;
+let refreshTimer: number | undefined;
+
+function closeControls() {
+    clearInterval(refreshTimer);
+    refreshTimer = undefined;
+    const modal = controls;
+    controls = undefined;
+    modal?.close();
+}
+
+function playerBody(state: ActiveBackgroundVoice): Equicord.UiNode {
+    const position = currentPosition(state);
+    const children: Equicord.UiNode[] = [
+        { type: "text", text: formatSecs(position) + (state.durationSecs ? " / " + formatSecs(state.durationSecs) : "") },
+    ];
+    if (state.durationSecs) {
+        children.push({
+            type: "slider", id: "position", action: "seek", value: position,
+            markers: [0, state.durationSecs], stickToMarkers: false,
+        });
+    }
+    children.push({
+        type: "row", gap: 8, children: [
+            { type: "button", id: "toggle", action: "toggle", label: state.paused ? "Resume" : "Pause" },
+            { type: "button", id: "speed", action: "speed", label: state.speed + "×", variant: "secondary" },
+            { type: "button", id: "stop", action: "stop", label: "Stop", variant: "danger" },
+        ],
+    });
+    return { type: "stack", gap: 8, children };
+}
+
+function openControls() {
+    if (!active) {
+        showToast?.("No background voice message is playing", "info");
+        return;
+    }
+    if (controls) return;
+    const state = active;
+    const modal = openModal({
+        title: "Background Voice Message",
+        body: playerBody(state),
+        onAction(action, value) {
+            if (modal !== controls || active !== state) return;
+            if (action === "stop") return stopPlayback();
+            if (action === "toggle") return togglePlayback();
+            if (action === "speed") {
+                state.positionSecs = currentPosition(state);
+                voicePlaybackSpeed = speeds[(speeds.indexOf(state.speed) + 1) % speeds.length];
+                state.player.speed = state.speed = voicePlaybackSpeed;
+            } else if (action === "seek" && state.durationSecs && Number.isFinite(Number(value))) {
+                state.positionSecs = Math.max(0, Math.min(state.durationSecs, Number(value)));
+                state.player.seek(state.positionSecs);
+            } else return;
+            state.updatedAt = Date.now();
+            scheduleEndTimer();
+            controls?.update({ body: playerBody(state) });
+        },
+        onClose() {
+            if (controls !== modal) return;
+            controls = undefined;
+            clearInterval(refreshTimer);
+            refreshTimer = undefined;
+        },
+    });
+    if (!modal.native) return;
+    controls = modal;
+    refreshTimer = setInterval(() => {
+        if (controls === modal && active === state && !state.paused) modal.update({ body: playerBody(state) });
+    }, 1000);
 }
 
 definePlugin({
@@ -135,6 +211,8 @@ definePlugin({
     description: "Keeps voice messages playing across chats with a synchronized mini player.",
     tags: ["Voice", "Media", "Chat"],
     authors: [EquicordDevs.ELJoOker],
+
+    toolboxActions: { "Background Voice Message": openControls },
 
     headerBarButton: {
         icon: "icons/Microphone.svg",
@@ -148,12 +226,11 @@ definePlugin({
             const timeStr = active.durationSecs > 0 ? `${pos}/${formatSecs(active.durationSecs)}` : pos;
             return {
                 icon: active.paused ? "icons/Play.svg" : "icons/Pause.svg",
-                tooltip: `${active.paused ? "Resume" : "Pause"} voice message (${chLabel} · ${timeStr} · ${active.speed}x)`,
+                tooltip: `${active.paused ? "Resume" : "Pause"} voice message (${chLabel} · ${timeStr} · ${active.speed}x) · Right-click for controls`,
                 active: !active.paused,
                 color: active.paused ? "default" : "brand",
-                onClick() {
-                    togglePlayback();
-                },
+                onClick: togglePlayback,
+                onContextMenu: openControls,
             };
         },
     },

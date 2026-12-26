@@ -1,6 +1,8 @@
+import { addChatBarButton } from "@api/ChatButtons";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, GuildStore, RelationshipStore, UserStore } from "@api/Stores";
+import { ChannelStore, GuildStore, RelationshipStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { replaceLastInDraft } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -25,6 +27,8 @@ const settings = definePluginSettings({
 });
 
 const channelToGuild = new Map<string, string>();
+let removeSuggestions: (() => void) | undefined;
+let pending: ReturnType<typeof setTimeout> | undefined;
 const dmUsers = new Map<string, string>(); // lower username -> id
 const globalUsers = new Map<string, string>(); // lower username -> id
 const guildUsers = new Map<string, Map<string, string>>(); // guildId -> (lower username/nick -> id)
@@ -99,6 +103,62 @@ function hydrateFromStores(): void {
     }
 }
 
+function resetSuggestions() {
+    clearTimeout(pending);
+    removeSuggestions?.();
+    removeSuggestions = undefined;
+}
+
+function suggest(channelId: string, draft: string) {
+    resetSuggestions();
+    if (!replaceLastInDraft) return;
+    const match = /(?:^|\s)(@([\p{L}\p{N}_.-]{2,32}))$/u.exec(draft);
+    if (!match || draft.split("`").length % 2 === 0) return;
+    const query = match[2].toLowerCase();
+    if (["everyone", "here", "someone", "time"].includes(query)) return;
+    pending = setTimeout(() => {
+        if (channelId !== SelectedChannelStore.getChannelId()) return;
+        const guild = channelToGuild.get(channelId) ?? ChannelStore.getChannel(channelId)?.guild_id;
+        const sources = settings.store.onlyDMUsers ? [dmUsers] : [guildUsers.get(guild), dmUsers];
+        if (!settings.store.onlyDMUsers && (settings.store.globalMention || !guild)) sources.push(globalUsers);
+        const choices = new Map<string, string>();
+        for (const source of sources) {
+            if (!source) continue;
+            for (const [name, id] of source) {
+                if (!name.startsWith(query) || choices.has(id)) continue;
+                const user = UserStore.getUser(id);
+                choices.set(id, user?.username ?? name);
+                if (choices.size === 3) break;
+            }
+            if (choices.size === 3) break;
+        }
+        if (!choices.size) return;
+        removeSuggestions = addChatBarButton("mention-suggestions", {
+            chat: "main",
+            node: {
+                type: "row", gap: 4,
+                children: [...choices].map(([id, name]) => ({
+                    type: "button", id: "mention-" + id, action: id, label: "@" + name, size: "small",
+                })),
+            },
+            onAction({ action }) {
+                if (!action || !choices.has(action) || SelectedChannelStore.getChannelId() !== channelId) return;
+                if (equicord.composer.getDraft(channelId) !== draft) return;
+                replaceLastInDraft?.(`<@${action}> `, channelId, draft, match[1]);
+                resetSuggestions();
+            },
+        });
+    }, 120);
+}
+
+function clearUsers() {
+    resetSuggestions();
+    channelToGuild.clear();
+    dmUsers.clear();
+    globalUsers.clear();
+    guildUsers.clear();
+}
+
 function rewriteSegment(segment: string, currentGuildMap?: Map<string, string>): string {
     return segment.replace(/(^|\s)@([a-zA-Z0-9._-]{2,32})(?![a-zA-Z0-9._-])/g, (full, lead: string, name: string) => {
         const key = name.toLowerCase();
@@ -126,15 +186,17 @@ definePlugin({
         hydrateFromStores();
     },
 
-    stop() {
-        channelToGuild.clear();
-        dmUsers.clear();
-        globalUsers.clear();
-        guildUsers.clear();
-    },
+    stop: clearUsers,
 
     gateway: {
+        "equicord:draft-change"({ channelId, draft }) {
+            if (channelId === SelectedChannelStore.getChannelId()) suggest(channelId, draft);
+        },
+        "equicord:channel-select"({ channelId }) {
+            suggest(channelId, equicord.composer.getDraft(channelId));
+        },
         READY(data: Record<string, any>) {
+            clearUsers();
             const readyUsers = new Map<string, Record<string, any>>();
             if (Array.isArray(data?.users)) {
                 for (const u of data.users) {

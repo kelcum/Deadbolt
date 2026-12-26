@@ -21,8 +21,6 @@ interface TidalInfo {
     author: string;
     thumb?: string;
     url: string;
-    embedUrl: string;
-    kind: string;
 }
 
 let running = false;
@@ -42,14 +40,6 @@ function isTidalEmbed(embed: Record<string, any> | null | undefined): boolean {
     return typeof url === "string" && TIDAL_EMBED_PREFIXES.some(prefix => url.startsWith(prefix));
 }
 
-function makeEmbedUrl(kind: string, id: string, fallbackUrl: string): string {
-    const lower = kind.toLowerCase();
-    if (lower === "album" || lower === "track") {
-        return `https://embed.tidal.com/${lower === "album" ? "albums" : "tracks"}/${id}?disableAnalytics=true`;
-    }
-    return fallbackUrl;
-}
-
 function buildRichEmbed(info: TidalInfo): Record<string, any> {
     return {
         type: "rich",
@@ -64,17 +54,19 @@ function buildRichEmbed(info: TidalInfo): Record<string, any> {
 
 function applyEmbedToMessage(channelId: string, messageId: string, info: TidalInfo): void {
     const cachedMsg = MessageStore.getMessage(channelId, messageId);
+    if (!cachedMsg || extractTidalMatch(cachedMsg)?.[0] !== info.url) return;
     const existingEmbeds: Record<string, any>[] = Array.isArray(cachedMsg?.embeds) ? cachedMsg.embeds : [];
-    const filtered = existingEmbeds.filter(e => !isTidalEmbed(e) && e?.url !== info.url);
+    if (existingEmbeds.some(e => e?.url === info.url && e.footer?.text === "TIDAL" && e.title === info.title)) return;
+    const filtered = existingEmbeds.filter(e => e?.url?.match?.(TIDAL_RE)?.[0] !== info.url);
     filtered.push(buildRichEmbed(info));
     updateMessage(channelId, messageId, { embeds: filtered });
 }
 
-function prefetchTidal(url: string, kind: string, id: string, channelId?: string, messageId?: string): void {
+function prefetchTidal(url: string, channelId?: string, messageId?: string): void {
     const target = channelId && messageId ? { channelId, messageId } : null;
     const pending = inFlight.get(url);
     if (pending) {
-        if (target) pending.push(target);
+        if (target && !pending.some(w => w.channelId === channelId && w.messageId === messageId)) pending.push(target);
         return;
     }
     const waiters = target ? [target] : [];
@@ -82,16 +74,13 @@ function prefetchTidal(url: string, kind: string, id: string, channelId?: string
     fetch(`https://oembed.tidal.com/oembed?url=${encodeURIComponent(url)}`)
         .then(res => (res.ok ? res.json() : null))
         .then(data => {
-            if (!running) return;
-            const lowerKind = kind.toLowerCase();
+            if (!running || inFlight.get(url) !== waiters) return;
             if (!data || typeof data.title !== "string") return;
             const info: TidalInfo = {
                 title: data.title,
                 author: typeof data.author_name === "string" ? data.author_name : "TIDAL",
                 thumb: typeof data.thumbnail_url === "string" ? data.thumbnail_url : undefined,
                 url,
-                embedUrl: makeEmbedUrl(kind, id, url),
-                kind: lowerKind,
             };
             cacheSet(url, info);
             for (const w of waiters) {
@@ -99,7 +88,9 @@ function prefetchTidal(url: string, kind: string, id: string, channelId?: string
             }
         })
         .catch(() => {})
-        .finally(() => inFlight.delete(url));
+        .finally(() => {
+            if (inFlight.get(url) === waiters) inFlight.delete(url);
+        });
 }
 
 function extractTidalMatch(msg: Record<string, any>): RegExpExecArray | null {
@@ -121,16 +112,16 @@ function extractTidalMatch(msg: Record<string, any>): RegExpExecArray | null {
 function handleMessage(msg: Record<string, any>) {
     const m = extractTidalMatch(msg);
     if (!m) return;
-    const [url, kind, id] = m;
+    const [url] = m;
     const channelId = typeof msg.channel_id === "string" ? msg.channel_id : undefined;
     const messageId = typeof msg.id === "string" ? msg.id : undefined;
     const info = cache.get(url);
     if (!info) {
-        prefetchTidal(url, kind, id, channelId, messageId);
+        prefetchTidal(url, channelId, messageId);
         return;
     }
     const embeds: Record<string, any>[] = Array.isArray(msg.embeds)
-        ? msg.embeds.filter((e: Record<string, any>) => !isTidalEmbed(e) && e?.url !== info.url)
+        ? msg.embeds.filter((e: Record<string, any>) => e?.url?.match?.(TIDAL_RE)?.[0] !== url)
         : [];
     embeds.push(buildRichEmbed(info));
     msg.embeds = embeds;
@@ -145,18 +136,21 @@ definePlugin({
 
     start() {
         running = true;
-        addMessageAccessory("TidalEmbeds", ({ message }) => {
+        addMessageAccessory("TidalEmbeds", ({ message, channelId, messageId }) => {
             const embed = Array.isArray(message.embeds) ? message.embeds.find(isTidalEmbed) : undefined;
-            const match = embed?.url.match(/\/(album|track)\/([0-9]+)/);
-            if (!match) return null;
-            const title = cache.get(embed.url)?.title ?? embed.title;
+            const match = extractTidalMatch(message);
+            if (!match || !["album", "track"].includes(match[1]) || !/^\d+$/.test(match[2])) return null;
+            const info = cache.get(match[0]);
+            if (!info) prefetchTidal(match[0], channelId, messageId);
+            else if (embed) applyEmbedToMessage(channelId, messageId, info);
+            const title = info?.title ?? embed?.title;
             return {
                 type: "button",
                 id: "play",
                 label: title ? `Play on TIDAL: ${title}` : "Play on TIDAL",
                 icon: match[1] === "album" ? "icons/MusicAlbum.svg" : "icons/Music.svg",
                 color: "brand",
-                action: makeEmbedUrl(match[1], match[2], embed.url),
+                action: `https://embed.tidal.com/${match[1]}s/${match[2]}?disableAnalytics=true`,
             };
         }, undefined, event => {
             if (event.action) openExternal?.(event.action);

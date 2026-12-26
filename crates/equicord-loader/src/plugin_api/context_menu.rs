@@ -139,12 +139,16 @@ static PATCH_ACTIONS: Mutex<Vec<(String, MenuRowCallback)>> = Mutex::new(Vec::ne
 
 #[derive(Clone, Default, PartialEq)]
 struct MenuDetails {
+    search_result: bool,
     selection: Option<String>,
     subject: Option<(&'static str, u64)>,
 }
 
 impl MenuDetails {
     fn add_to(&self, payload: &mut serde_json::Value) {
+        if self.search_result {
+            payload["isSearchResult"] = json!(true);
+        }
         if let Some(text) = &self.selection {
             payload["selectedText"] = json!(text);
         }
@@ -858,6 +862,7 @@ fn classify_menu(labels: &[String]) -> Option<&'static str> {
         || has("Sound Volume")
         || has("Send Sound")
         || has("Copy Sound")
+        || has("Copy Sound ID")
     {
         return Some("sound-button-context");
     }
@@ -1653,7 +1658,11 @@ fn strip_menu_entries(entries: &mut Vec<MenuEntry>, remove_labels: &[&str], stri
 /// Universal menu transformer invoked once per popup menu before `Menu::from_entries` or
 /// `Vec<MenuEntry>::extend`. Returns `Some((target, transformed))` when the menu was modified,
 /// or `None` to leave the original `Vec<MenuEntry>` untouched.
-fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&'static str, Vec<MenuEntry>)> {
+fn transform_menu_slice(
+    entries_ptr: *const u8,
+    entries_len: usize,
+    search: Option<extensions::LiveUiContext>,
+) -> Option<(&'static str, Vec<MenuEntry>)> {
     let item_new = MENU_ITEM_NEW.load(Ordering::Relaxed);
     if entries_ptr.is_null() || entries_len == 0 || entries_len > 128 || item_new == 0 {
         return None;
@@ -1682,8 +1691,20 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
         }
         // SAFETY: `(entries_ptr, entries_len)` is Phoenix's live `&[MenuEntry]`.
         let labels = unsafe { read_slice_labels(entries_ptr, entries_len) };
-        let mut target = classify_menu(&labels)?;
-        let mut ctx = extensions::live_context();
+        let mut ctx = search.unwrap_or_else(extensions::live_context);
+        let callbacks = ROLE_CALLBACKS.get().map_or(&[][..], Vec::as_slice);
+        let classified = if search.is_some() {
+            Some("message")
+        } else {
+            classify_menu(&labels)
+        };
+        let mut target = match classified {
+            Some(target) => target,
+            None if entries_len == 1 && !already_injected && !callbacks.is_empty() && ctx.guild_id != 0 => {
+                "dev-context"
+            }
+            None => return None,
+        };
         if target == "message"
             && ctx.message_id != 0
             && CHAT_MSG_AUTHOR_FOR_MSG.load(Ordering::Acquire) == ctx.message_id
@@ -1737,14 +1758,20 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
             }
             buf.push(raw);
         }
+        let localized = if classified.is_none() {
+            Some(("roleId", localized_role(&buf[0], callbacks, ctx.guild_id)?))
+        } else {
+            None
+        };
         harvest_native_styles(&buf);
 
         if is_deleted_message {
             strip_menu_entries(&mut buf, DELETED_MSG_BUTTONS_TO_REMOVE, true);
         }
         let details = MenuDetails {
+            search_result: search.is_some(),
             selection: take_selection(target, &ctx, &buf),
-            subject: menu_subject(target, &buf, ROLE_CALLBACKS.get().map_or(&[], Vec::as_slice)),
+            subject: localized.or_else(|| menu_subject(target, &buf, callbacks)),
         };
         if target == "image-context" && matches!(details.subject, Some(("attachmentId", _))) {
             target = "attachment-link-context";
@@ -1818,6 +1845,13 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
 }
 
 fn transform_menu_vec_inner(vec: *mut RawVecMenuEntry) -> Option<&'static str> {
+    transform_menu_vec_with_context(vec, None)
+}
+
+fn transform_menu_vec_with_context(
+    vec: *mut RawVecMenuEntry,
+    search: Option<extensions::LiveUiContext>,
+) -> Option<&'static str> {
     let grow_addr = GROW_ONE.load(Ordering::Relaxed);
     if vec.is_null() || grow_addr == 0 {
         return None;
@@ -1826,7 +1860,7 @@ fn transform_menu_vec_inner(vec: *mut RawVecMenuEntry) -> Option<&'static str> {
         // SAFETY: `vec` is Phoenix's live `&mut Vec<MenuEntry>` passed to `Menu::from_entries`
         // or `Vec<MenuEntry>::extend`.
         let v = unsafe { &mut *vec };
-        let (target, transformed) = transform_menu_slice(v.ptr, v.len)?;
+        let (target, transformed) = transform_menu_slice(v.ptr, v.len, search)?;
         let needed = transformed.len();
         if needed > v.cap {
             // SAFETY: `GROW_ONE` is Phoenix's `RawVec<MenuEntry>::grow_one(&mut self)` (reads `cap` at `[x0]`).
@@ -1929,6 +1963,33 @@ unsafe fn read_string(field: *const usize, limit: usize) -> Option<String> {
     std::str::from_utf8(bytes).ok().map(str::to_owned)
 }
 
+fn copy_callback_id(entry: &MenuEntry, callbacks: &[usize]) -> Option<String> {
+    let vt = usize::from_ne_bytes(entry.0[24..32].try_into().ok()?);
+    if entry.0[..8] != 2u64.to_ne_bytes() || !callbacks.contains(&vt) {
+        return None;
+    }
+    let rc = usize::from_ne_bytes(entry.0[16..24].try_into().ok()?);
+    if !crate::utils::sys::is_plausible_ptr(rc) {
+        return None;
+    }
+    // SAFETY: the matched Copy ID callback owns a String after its two Rc counts.
+    unsafe { read_string((rc + 24) as *const usize, 20) }
+}
+
+fn localized_role(entry: &MenuEntry, callbacks: &[usize], guild_id: u64) -> Option<u64> {
+    let raw = copy_callback_id(entry, callbacks)?;
+    let id = raw.parse().ok()?;
+    if !extensions::is_snowflake(id) || id == guild_id || raw != id.to_string() {
+        return None;
+    }
+    let guild = crate::api::state::query("guild", &guild_id.to_string(), "");
+    guild["roles"]
+        .as_array()?
+        .iter()
+        .any(|role| role["id"] == raw)
+        .then_some(id)
+}
+
 fn menu_subject(target: &str, entries: &[MenuEntry], role_callbacks: &[usize]) -> Option<(&'static str, u64)> {
     let target = match target {
         "guild-settings-role-context" => "dev-context",
@@ -1937,7 +1998,13 @@ fn menu_subject(target: &str, entries: &[MenuEntry], role_callbacks: &[usize]) -
     };
     let typed = match target {
         "expression-picker" => &[("emoji", "emojiId"), ("sticker", "stickerId")][..],
-        "image-context" | "message" => &[
+        "sound-button-context" => &[("sound", "soundId")][..],
+        "image-context" => &[
+            ("attachment", "attachmentId"),
+            ("attachment-link-context", "attachmentId"),
+            ("emoji", "emojiId"),
+        ][..],
+        "message" => &[
             ("attachment", "attachmentId"),
             ("attachment-link-context", "attachmentId"),
         ][..],
@@ -1968,24 +2035,18 @@ fn menu_subject(target: &str, entries: &[MenuEntry], role_callbacks: &[usize]) -
                 ("activity-context", Some("Copy Activity ID" | "Copy Game ID")) => "activityId",
                 ("activity-context", Some("Copy Application ID")) => "applicationId",
                 ("dev-context", Some("Copy Role ID")) => "roleId",
-                ("expression-picker", Some("Copy Emoji ID")) => "emojiId",
+                ("expression-picker" | "image-context", Some("Copy Emoji ID")) => "emojiId",
                 ("expression-picker", Some("Copy Sticker ID")) => "stickerId",
+                ("sound-button-context", Some("Copy Sound ID")) => "soundId",
                 ("image-context" | "message", Some("Copy Attachment ID")) => "attachmentId",
                 _ => continue,
             };
             if let Some(id) = row_id.strip_prefix("devmode-copy-id-") {
                 (field, id.to_owned())
             } else {
-                let vt = usize::from_ne_bytes(entry.0[24..32].try_into().ok()?);
-                if entry.0[..8] != 2u64.to_ne_bytes() || !role_callbacks.contains(&vt) {
+                let Some(id) = copy_callback_id(&entry, role_callbacks) else {
                     continue;
-                }
-                let rc = usize::from_ne_bytes(entry.0[16..24].try_into().ok()?);
-                if !crate::utils::sys::is_plausible_ptr(rc) {
-                    return None;
-                }
-                // SAFETY: the matched Copy Role ID callback owns a String after its two Rc counts.
-                let id = unsafe { read_string((rc + 24) as *const usize, 20) }?;
+                };
                 (field, id)
             }
         };
@@ -2552,6 +2613,83 @@ fn locate_selection(image: &Image, message: usize) -> Result<usize, String> {
         [offset] => Ok(offset),
         _ => Err("message search text not unique".into()),
     }
+}
+
+#[cfg(any(test, target_arch = "x86_64"))]
+fn locate_search_menu(image: &Image, entry_size: usize) -> Result<(usize, usize), String> {
+    let mut candidates = HashSet::new();
+    for at in image.locations_in_file(b"discord-desktop-search/src/nav/menus/message_search.rs") {
+        for site in image.lea_refs(at) {
+            let Some((start, end)) = image.function_bounds(site) else {
+                continue;
+            };
+            let labels = flow::addresses(image, start, end);
+            let label = |name: &[u8]| {
+                labels
+                    .iter()
+                    .find(|(_, ptr)| image.read(*ptr, name.len()) == Some(name))
+                    .map(|r| r.0)
+            };
+            let (Some(copy), Some(author)) = (label(b"COPY_ID_MESSAGE"), label(b"COPY_ID_AUTHOR")) else {
+                continue;
+            };
+            let mut ids = HashSet::new();
+            let mut returns_rows = false;
+            flow::walk::<()>(image, start, end, |insn, state| {
+                let target = match insn.op {
+                    Op::Call(Target::Direct(at)) => Some(at),
+                    Op::Call(Target::Slot(slot)) => image.slot(slot, Slots::InImage),
+                    _ => return ControlFlow::Continue(()),
+                };
+                if (copy..author).contains(&insn.at)
+                    && let Value::Loaded {
+                        from: Holder::Argument(1),
+                        offset,
+                        size: 8,
+                    } = state.argument(5)
+                    && (8..=0x1000).contains(&offset)
+                    && offset % 8 == 0
+                    && state.argument(4)
+                        == (Value::Loaded {
+                            from: Holder::Argument(1),
+                            offset: offset + 8,
+                            size: 8,
+                        })
+                {
+                    ids.insert(offset as usize);
+                }
+                if insn.at > author
+                    && state.argument(0) == Value::Argument(0)
+                    && let Some((a, b)) = target.and_then(|t| image.function_bounds(t))
+                    && b - a <= 0x1000
+                {
+                    let (mut stride, mut pair, mut len) = (false, false, false);
+                    flow::walk::<()>(image, a, b, |op, s| {
+                        if matches!(op.op, Op::Call(_)) && s.argument(2) == Value::Constant(entry_size as u64) {
+                            stride = true;
+                        }
+                        if let Op::Store { mem, size, .. } = op.op
+                            && let Some(reg) = mem.base
+                            && s.value(reg) == Value::Argument(0)
+                        {
+                            pair |= mem.offset == 0 && size == 16;
+                            len |= mem.offset == 16 && size == 8;
+                        }
+                        ControlFlow::Continue(())
+                    });
+                    returns_rows |= stride && pair && len;
+                }
+                ControlFlow::Continue(())
+            });
+            if returns_rows && ids.len() == 1 {
+                candidates.insert((start, ids.into_iter().next().unwrap()));
+            }
+        }
+    }
+    if candidates.len() != 1 {
+        return Err(format!("expected one search message menu, found {}", candidates.len()));
+    }
+    Ok(candidates.into_iter().next().unwrap())
 }
 
 fn locate_builders(image: &Image) -> [(&'static str, Result<usize, String>); 5] {
@@ -3559,6 +3697,56 @@ pub fn install(image: &Image) -> String {
 type Rows = *mut RawVecMenuEntry;
 
 #[cfg(target_arch = "x86_64")]
+static SEARCH_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
+static SEARCH_IDS: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn search_menu(
+    out: Rows,
+    message: *const u8,
+    a: usize,
+    b: usize,
+    c: usize,
+    d: usize,
+    e: usize,
+) -> Rows {
+    let offset = SEARCH_IDS.load(Ordering::Acquire);
+    let ids = (offset != 0 && !message.is_null()).then(|| {
+        // SAFETY: the Copy Message ID row reads adjacent channel and message IDs from the second argument.
+        unsafe { message.add(offset).cast::<[u64; 2]>().read_unaligned() }
+    });
+    let original: extern "C-unwind" fn(Rows, *const u8, usize, usize, usize, usize, usize) -> Rows =
+        // SAFETY: installation checks seven arguments and publishes the trampoline before patching.
+        unsafe { core::mem::transmute(SEARCH_TRAMP.load(Ordering::Acquire)) };
+    let result = original(out, message, a, b, c, d, e);
+    if let Some([channel_id, message_id]) = ids
+        && extensions::is_snowflake(channel_id)
+        && extensions::is_snowflake(message_id)
+        && !out.is_null()
+        && result == out
+    {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            if !crate::api::settings_model::get_or("plugins.FullSearchContext.enabled", false) {
+                return;
+            }
+            let cached = crate::api::state::query("message", &channel_id.to_string(), &message_id.to_string());
+            let ctx = extensions::LiveUiContext {
+                channel_id,
+                message_id,
+                user_id: cached["author"]["id"]
+                    .as_str()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or_default(),
+                guild_id: crate::api::state::channel_guild_id(channel_id).unwrap_or_default(),
+            };
+            transform_menu_vec_with_context(out, Some(ctx));
+        }));
+    }
+    result
+}
+
+#[cfg(target_arch = "x86_64")]
 extern "C" fn record_menu_ids_x86(tramp: *const AtomicUsize, a1: usize, a2: usize, a3: usize, a4: usize) {
     if std::ptr::eq(tramp, &CHAT_MSG_MENU_TRAMP) {
         record_chat_message_menu_ids(a1 as *const u8);
@@ -4213,6 +4401,10 @@ pub fn install(image: &Image) -> String {
         }
         Err(err) => hooked.push(format!("role menu off: {err}")),
     }
+    let search = locate_search_menu(image, entry_size).map(|(target, offset)| {
+        SEARCH_IDS.store(offset, Ordering::Release);
+        target
+    });
     if let Ok(at) = message {
         match locate_selection(image, at) {
             Ok(offset) => SELECTION_OFFSET.store(offset, Ordering::Release),
@@ -4264,6 +4456,11 @@ pub fn install(image: &Image) -> String {
             &CHAT_MSG_MENU_TRAMP,
         ),
         ("user", capture(user, eq_user_menu_capture), &USER_MENU_TRAMP),
+        (
+            "search",
+            (search, Some(7), search_menu as *const () as usize),
+            &SEARCH_TRAMP,
+        ),
         (
             "channel",
             capture(channel, eq_channel_menu_capture),
@@ -4365,7 +4562,9 @@ mod tests {
         for (target, key, field) in [
             ("expression-picker", "open-emoji-444444444444444444", "emojiId"),
             ("expression-picker", "sticker-444444444444444444", "stickerId"),
+            ("sound-button-context", "play-sound-444444444444444444", "soundId"),
             ("image-context", "save-attachment-444444444444444444", "attachmentId"),
+            ("image-context", "open-emoji-444444444444444444", "emojiId"),
             (
                 "activity-context",
                 "activity-card-menu-444444444444444444",
@@ -4402,6 +4601,12 @@ mod tests {
         );
         assert_eq!(menu_subject("expression-picker", &[picker], &[456]), None);
         let emoji = action("Copy Emoji ID", "devmode-copy-id-111111111111111111");
+        let sound = action("Copy Sound ID", "devmode-copy-id-444444444444444444");
+        assert_eq!(
+            menu_subject("sound-button-context", &[sound], &[]),
+            Some(("soundId", 444444444444444444))
+        );
+        assert_eq!(menu_subject("sound-button-context", &[emoji], &[]), None);
         let sticker = action("Copy Sticker ID", "devmode-copy-id-222222222222222222");
         let image = action("Copy Attachment ID", "devmode-copy-id-333333333333333333");
         assert_eq!(
@@ -4417,6 +4622,11 @@ mod tests {
             Some(("attachmentId", 333333333333333333))
         );
         assert_eq!(menu_subject("expression-picker", &[emoji, sticker], &[]), None);
+        assert_eq!(
+            menu_subject("image-context", &[emoji], &[]),
+            Some(("emojiId", 111111111111111111))
+        );
+        assert_eq!(menu_subject("image-context", &[emoji, image], &[]), None);
         assert_eq!(menu_subject("message", &[emoji], &[]), None);
         assert_eq!(
             menu_subject("expression-picker", &[action("Copy Emoji ID", "copy-item-id")], &[]),
@@ -4431,6 +4641,30 @@ mod tests {
             None
         );
         assert_eq!(menu_subject("dev-context", &[action("Copy Role ID", "")], &[]), None);
+    }
+
+    #[test]
+    fn localized_copy_id_requires_a_cached_role_in_the_current_guild() {
+        let _lock = crate::api::settings_model::tests::LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let guild = 333333333333333333u64;
+        let role = 444444444444444444u64;
+        let text = role.to_string();
+        let callback = [1, 1, text.len(), text.as_ptr() as usize, text.len()];
+        let mut entry = row("");
+        entry.0[16..24].copy_from_slice(&(callback.as_ptr() as usize).to_ne_bytes());
+        entry.0[24..32].copy_from_slice(&123usize.to_ne_bytes());
+        crate::api::state::reset();
+        crate::api::state::ingest(
+            "GUILD_CREATE",
+            &json!({ "id": guild.to_string(), "roles": [{"id": text}] }).to_string(),
+        );
+        assert_eq!(localized_role(&entry, &[123], guild), Some(role));
+        assert_eq!(localized_role(&entry, &[456], guild), None);
+        assert_eq!(localized_role(&entry, &[123], guild + 1), None);
+        assert_eq!(localized_role(&entry, &[123], role), None);
+        crate::api::state::reset();
     }
 
     fn ids(entries: &[MenuEntry]) -> Vec<String> {
@@ -4752,6 +4986,10 @@ mod tests {
             let (grow_one, menu_item_new, entry_size) =
                 locate_rows_x86(&image, message).unwrap_or_else(|err| panic!("{variable}: {err}"));
             pins.address("rows.grow_one", grow_one);
+            let (search, ids) = locate_search_menu(&image, entry_size).unwrap();
+            assert!(crate::utils::arguments::forwards(&image, search, 7).is_ok());
+            pins.address("builders.search", search);
+            pins.pin("search_ids_offset", Offset(ids));
             pins.address("rows.menu_item_new", menu_item_new);
             for (i, callback) in locate_role_callbacks(&image, menu_item_new)
                 .unwrap()

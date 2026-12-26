@@ -34,7 +34,12 @@ unsafe extern "C-unwind" fn layout(drawable: *mut u8, window: usize, app: usize)
                 if !inter.is_null() && matches!(*inter.add(id), 2 | 5) {
                     surface_identity::with_id(inter.add(id), Some(image), |name, key| {
                         if matches!(name, "badge-directory-content" | "badge-detail-scroller") {
-                            crate::plugin_api::badges::row::append_directory(drawable.add(div).cast::<Div>(), app, name, key);
+                            crate::plugin_api::badges::row::append_directory(
+                                drawable.add(div).cast::<Div>(),
+                                app,
+                                name,
+                                key,
+                            );
                         }
                     });
                 }

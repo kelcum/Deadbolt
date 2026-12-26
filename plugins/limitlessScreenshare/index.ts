@@ -68,21 +68,22 @@ function renderPresetEditor(isResolution: boolean): Equicord.UiNode {
     const min = isResolution ? MIN_RESOLUTION : MIN_FPS;
     const suffix = isResolution ? "p" : "fps";
 
-    const rows: Equicord.UiNode[] = list.map((preset, index) => ({
+    const parsed = Number(pending);
+    const rows: Equicord.UiNode[] = list.map(preset => ({
         type: "row",
         gap: 6,
         children: [
             { type: "text", text: preset.label, size: 13, weight: 600 },
             {
                 type: "button",
-                id: `ls-del-${prefix}-${index}`,
+                id: `ls-del-${prefix}-${preset.value}`,
                 label: "Delete",
                 tooltip: `Remove ${preset.label}`,
                 icon: "icons/Trash.svg",
                 variant: "danger_secondary",
                 size: "small",
-                disabled: preset.label === "Source",
-                action: `del:${index}`,
+                disabled: preset.value === 0,
+                action: `del:${preset.value}`,
             },
         ],
     }));
@@ -106,6 +107,7 @@ function renderPresetEditor(isResolution: boolean): Equicord.UiNode {
                 icon: "icons/PlusSmall.svg",
                 variant: "primary",
                 size: "small",
+                disabled: !Number.isSafeInteger(parsed) || parsed < min || list.some(p => p.value === parsed),
                 action: "add",
             },
         ],
@@ -123,16 +125,16 @@ function handlePresetAction(isResolution: boolean, action: string, value?: strin
     const suffix = isResolution ? "p" : "fps";
 
     if (action === "input") {
-        const cleaned = (value ?? "").replace(/\D/g, "");
-        if (isResolution) pendingResInput = cleaned;
-        else pendingFpsInput = cleaned;
+        if (value && /\D/.test(value)) return;
+        if (isResolution) pendingResInput = value ?? "";
+        else pendingFpsInput = value ?? "";
         return;
     }
 
     if (action === "add") {
         const raw = isResolution ? pendingResInput : pendingFpsInput;
-        const parsed = parseInt(raw, 10);
-        if (!Number.isFinite(parsed) || parsed < min) {
+        const parsed = Number(raw);
+        if (!Number.isSafeInteger(parsed) || parsed < min) {
             showToast?.(`Value must be >= ${min}${suffix}`, "warning");
             return;
         }
@@ -148,10 +150,10 @@ function handlePresetAction(isResolution: boolean, action: string, value?: strin
     }
 
     if (action.startsWith("del:")) {
-        const index = parseInt(action.slice(4), 10);
+        const target = Number(action.slice(4));
         const list = getPresets(isResolution);
-        if (index >= 0 && index < list.length && list[index].label !== "Source") {
-            setPresets(isResolution, list.filter((_, i) => i !== index));
+        if (target > 0 && list.some(p => p.value === target)) {
+            setPresets(isResolution, list.filter(p => p.value !== target));
         }
     }
 }

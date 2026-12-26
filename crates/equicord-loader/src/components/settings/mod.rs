@@ -1,5 +1,6 @@
 // Native Equicord settings section, prepended to the sidebar's section table.
 
+mod footer;
 pub mod tabs;
 
 use core::arch::global_asm;
@@ -134,7 +135,7 @@ pub fn apply_section_location() {
 const EQ_ID: &str = "DESKTOP_EQUICORD_SECTION";
 const EQ_NAME: &str = "Deadbolt Settings";
 const FIRST_PAGE: u8 = 31;
-const PAGE_LABELS: [(&str, &str, &str); 10] = [
+const PAGE_LABELS: [(&str, &str, &str); 11] = [
     ("Deadbolt", "DESKTOP_EQUICORD", "icons/Settings.svg"),
     ("Plugins", "DESKTOP_EQUICORD_PLUGINS", "icons/PuzzlePiece.svg"),
     ("Themes", "DESKTOP_EQUICORD_THEMES", "icons/PaintPalette.svg"),
@@ -157,10 +158,15 @@ const PAGE_LABELS: [(&str, &str, &str); 10] = [
         "DESKTOP_EQUICORD_THEME_LIBRARY",
         "icons/PaintPalette.svg",
     ),
+    (
+        "Implicit Relationships",
+        "DESKTOP_EQUICORD_IMPLICIT_RELATIONSHIPS",
+        "icons/Friends.svg",
+    ),
 ];
 const END_PAGE: u8 = FIRST_PAGE + PAGE_LABELS.len() as u8;
 
-const TAB_OWNERS: [&str; 3] = ["StartupTimings", "IconViewer", "ThemeLibrary"];
+const TAB_OWNERS: [&str; 4] = ["StartupTimings", "IconViewer", "ThemeLibrary", "ImplicitRelationships"];
 const CORE_PAGES: usize = PAGE_LABELS.len() - TAB_OWNERS.len();
 static ACTIVE_TABS: AtomicUsize = AtomicUsize::new(0);
 static PAGE_IDS: [[u8; PAGE_LABELS.len()]; 1 << TAB_OWNERS.len()] = {
@@ -485,22 +491,36 @@ fn render_section(sret: *mut u8, view: *mut u8, window: *mut core::ffi::c_void, 
     let content = gpui::render_with_app(app, || {
         gpui::remember_workspace(view, app);
         gpui::with_window(app, window, || {
-            match PAGE_LABELS.get(page.wrapping_sub(FIRST_PAGE) as usize) {
-                Some(&(name, "DESKTOP_EQUICORD", _)) => render_when_ready(&g, name, tabs::equicord::render),
-                Some(&(name, "DESKTOP_EQUICORD_PLUGINS", _)) => render_when_ready(&g, name, tabs::plugins::render),
-                Some(&(name, "DESKTOP_EQUICORD_THEMES", _)) => render_when_ready(&g, name, tabs::themes::render),
-                Some(&(name, "DESKTOP_EQUICORD_UPDATER", _)) => render_when_ready(&g, name, tabs::updater::render),
-                Some(&(name, "DESKTOP_EQUICORD_CHANGELOG", _)) => render_when_ready(&g, name, tabs::changelog::render),
-                Some(&(name, "DESKTOP_EQUICORD_CLOUD", _)) => render_when_ready(&g, name, tabs::cloud::render),
-                Some(&(name, "DESKTOP_EQUICORD_BACKUP_RESTORE", _)) => {
-                    render_when_ready(&g, name, tabs::backup_restore::render)
-                }
-                Some(&(name, ..)) => render_tab(&g, name, outer_scroll()),
-                _ => g.div(),
-            }
+            render_page(&g, page.wrapping_sub(FIRST_PAGE) as usize, outer_scroll())
         })
     });
     g.into_any(content, sret);
+}
+
+pub(crate) fn open_page(title: &str) -> bool {
+    let Some(&(name, ..)) = PAGE_LABELS[..CORE_PAGES].iter().find(|entry| entry.0 == title) else {
+        return false;
+    };
+    gpui::open_custom_view_modal(name, gpui::MODAL_SIZE_LG, |g, name| {
+        let Some(page) = PAGE_LABELS.iter().position(|entry| entry.0 == name) else {
+            return g.div();
+        };
+        render_page(g, page, None)
+    })
+}
+
+fn render_page(g: &gpui::Gpui, page: usize, scroll: Option<(f32, f32)>) -> gpui::Div {
+    match PAGE_LABELS.get(page) {
+        Some(&(name, "DESKTOP_EQUICORD", _)) => render_when_ready(g, name, tabs::equicord::render),
+        Some(&(name, "DESKTOP_EQUICORD_PLUGINS", _)) => render_when_ready(g, name, tabs::plugins::render),
+        Some(&(name, "DESKTOP_EQUICORD_THEMES", _)) => render_when_ready(g, name, tabs::themes::render),
+        Some(&(name, "DESKTOP_EQUICORD_UPDATER", _)) => render_when_ready(g, name, tabs::updater::render),
+        Some(&(name, "DESKTOP_EQUICORD_CHANGELOG", _)) => render_when_ready(g, name, tabs::changelog::render),
+        Some(&(name, "DESKTOP_EQUICORD_CLOUD", _)) => render_when_ready(g, name, tabs::cloud::render),
+        Some(&(name, "DESKTOP_EQUICORD_BACKUP_RESTORE", _)) => render_when_ready(g, name, tabs::backup_restore::render),
+        Some(&(name, ..)) => render_tab(g, name, scroll),
+        _ => g.div(),
+    }
 }
 
 fn render_when_ready(g: &gpui::Gpui, title: &'static str, render: fn(&gpui::Gpui) -> gpui::Div) -> gpui::Div {
@@ -1163,6 +1183,7 @@ pub fn install(image: &Image) -> Result<Installed, String> {
         Err(err) => crate::log(&format!("settings: outer scroll locator: {err}")),
     }
 
+    footer::install(image);
     Ok(Installed { status })
 }
 
@@ -1187,9 +1208,10 @@ mod tests {
 
     #[test]
     fn hiding_a_tab_preserves_the_other_page_ids() {
-        assert_eq!(PAGE_IDS[0], [31, 32, 33, 34, 35, 36, 37, 0, 0, 0]);
-        assert_eq!(PAGE_IDS[5], [31, 32, 33, 34, 35, 36, 37, 38, 40, 0]);
-        assert_eq!(PAGE_IDS[7], [31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
+        assert_eq!(PAGE_IDS[0], [31, 32, 33, 34, 35, 36, 37, 0, 0, 0, 0]);
+        assert_eq!(PAGE_IDS[5], [31, 32, 33, 34, 35, 36, 37, 38, 40, 0, 0]);
+        assert_eq!(PAGE_IDS[8], [31, 32, 33, 34, 35, 36, 37, 41, 0, 0, 0]);
+        assert_eq!(PAGE_IDS[15], [31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41]);
     }
 
     #[test]

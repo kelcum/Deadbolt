@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
-use super::locate::Layout;
+use super::locate::{Layout, NativeBackground};
 use crate::utils::flow::{self, Holder, State, Value};
 use crate::utils::image::Image;
 use crate::utils::ops::{self, Cond, Insn, Op};
@@ -9,12 +9,13 @@ use crate::utils::ops::{self, Cond, Insn, Op};
 #[derive(Clone, Copy)]
 pub(super) struct ComputedFields {
     pub(super) foreground: Option<usize>,
-    pub(super) background: usize,
+    pub(super) background: Option<usize>,
     pub(super) border_color: usize,
     pub(super) opacity: usize,
     pub(super) font_size: Option<usize>,
     pub(super) font_weight: Option<usize>,
     pub(super) display: Option<usize>,
+    pub(super) visibility: Option<usize>,
     pub(super) position: Option<usize>,
     pub(super) sizes: [Option<usize>; 7],
     pub(super) inset: [Option<usize>; 4],
@@ -164,10 +165,9 @@ impl ComputedFields {
         enum_byte: impl Fn(usize, u8) -> Option<usize>,
         (foreground, font_size, font_weight): (Option<usize>, Option<usize>, Option<usize>),
     ) -> Option<Self> {
-        let background = mapped(layout.background)?;
-        if mapped(layout.background + 16)? != background + 16 {
-            return None;
-        }
+        let background = mapped(layout.background).filter(|&start| {
+            (1..size_of::<NativeBackground>()).all(|i| mapped(layout.background + i) == Some(start + i))
+        });
         let length = |field| mapped(field).or_else(|| mapped(field + 4)?.checked_sub(4));
         Some(Self {
             foreground,
@@ -177,6 +177,7 @@ impl ComputedFields {
             font_size,
             font_weight,
             display: enum_byte(layout.display, u8::MAX),
+            visibility: None,
             position: enum_byte(layout.position, 2),
             sizes: [
                 layout.size,
@@ -266,6 +267,11 @@ fn locates_the_native_layout_fields_and_box_shadow_vector() {
             super::surface_resolver::locate(&image, &basics).unwrap_or_else(|error| panic!("{variable}: {error}"));
         let layout = Layout::resolve(&image).unwrap_or_else(|error| panic!("{variable}: {error}"));
         let fields = ComputedFields::locate(&image, resolver.refine, &layout).expect("computed fields");
+        assert_eq!(size_of::<NativeBackground>(), 72);
+        assert!(
+            fields.background.is_some(),
+            "{variable}: complete background unavailable"
+        );
         for name in [
             "margin-top",
             "margin-right",

@@ -200,6 +200,13 @@ pub fn locate_no_mosaic(image: &Image) -> Result<NoMosaicTargets, String> {
     })
 }
 
+fn attachment_width(ratio: f32, available: f32) -> f32 {
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return available;
+    }
+    (ratio * 350.0).max(160.0).min(available)
+}
+
 fn single_rows(
     out: *mut RawVec<MosaicRow>,
     ratios: *const f32,
@@ -212,6 +219,8 @@ fn single_rows(
     if !ENABLED.load(Ordering::Acquire)
         || ratios.is_null()
         || out.is_null()
+        || !max_width.is_finite()
+        || max_width <= 0.0
         || len <= 1
         || len > 128
         || alloc_addr == 0
@@ -238,15 +247,9 @@ fn single_rows(
             ptr: core::ptr::null_mut(),
             len: 0,
         };
-        // Bound each single-item row's width by its aspect ratio * 350px (matching Discord's
-        // non-mosaic thumbnail sizing) so portrait/square/landscape images keep distinct widths.
         // SAFETY: `ratios` holds `len` floats.
         let ratio = unsafe { *ratios.add(i) };
-        let item_max_width = if ratio.is_finite() && ratio > 0.05 {
-            (ratio * 350.0).min(max_width).max(160.0)
-        } else {
-            max_width
-        };
+        let item_max_width = attachment_width(ratio, max_width);
         // SAFETY: as above, one ratio from index `i`.
         layout(&mut tmp, unsafe { ratios.add(i) }, 1, item_max_width);
         if tmp.len == 1 && !tmp.ptr.is_null() {
@@ -391,6 +394,17 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attachments_fit_the_chat_column_even_below_the_thumbnail_minimum() {
+        for ratio in [0.02, 0.5, 1.0, 2.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(attachment_width(ratio, 120.0), 120.0);
+        }
+        assert_eq!(attachment_width(0.02, 600.0), 160.0);
+        assert_eq!(attachment_width(0.5, 600.0), 175.0);
+        assert_eq!(attachment_width(1.0, 600.0), 350.0);
+        assert_eq!(attachment_width(2.0, 600.0), 600.0);
+    }
 
     #[test]
     fn refuses_an_unverified_mosaic_allocator() {

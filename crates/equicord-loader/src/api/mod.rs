@@ -1,8 +1,8 @@
 pub mod datastore;
+pub(crate) mod fetch;
 pub mod gateway;
 pub mod local_net;
 mod read_states;
-pub(crate) mod fetch;
 pub mod rest;
 pub mod settings_model;
 pub mod state;

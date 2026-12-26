@@ -123,6 +123,74 @@ static MESSAGE_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_id_click_
 static ID_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_id_click_event::<false> as *const c_void);
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 static SEEK_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_seek_click_event as *const c_void);
+static IMAGE_DOWN: CallbackVtable = CallbackVtable::new(image_pointer::<0> as *const c_void);
+static IMAGE_MOVE: CallbackVtable = CallbackVtable::new(image_pointer::<1> as *const c_void);
+static IMAGE_UP: CallbackVtable = CallbackVtable::new(image_pointer::<2> as *const c_void);
+
+fn image_position([x, y]: [f32; 2], [left, top, w, h]: [f32; 4]) -> Option<[f32; 2]> {
+    if w <= 0. || h <= 0. {
+        return None;
+    }
+    let point = [(x - left) / w, (y - top) / h];
+    point.iter().all(|coord| (0.0..=1.0).contains(coord)).then_some(point)
+}
+
+unsafe extern "C-unwind" fn image_pointer<const KIND: u8>(
+    listener: *const [usize; 3],
+    event: *const [f32; 2],
+    phase: u8,
+    hitbox: *const u8,
+    _window: *mut c_void,
+    _app: *mut c_void,
+) {
+    // Only the active modal has a hover preview. Send one leave when it loses the pointer.
+    thread_local! { static OVER_IMAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    // SAFETY: attach_image_pointer stores the callback and hover flag.
+    let [handler, hover, slot] = unsafe { *listener };
+    let handler = |kind: &str, x, y| {
+        // SAFETY: the indexed listener stores its one-based slot in the third word.
+        unsafe {
+            if slot == 0 {
+                transmute::<usize, fn(&str, f32, f32)>(handler)(kind, x, y);
+            } else {
+                transmute::<usize, fn(usize, &str, f32, f32)>(handler)(slot - 1, kind, x, y);
+            }
+        }
+    };
+    // SAFETY: as for sliders, GPUI supplies the mouse position and the live hitbox.
+    let Some([x, y]) = image_position(unsafe { *event }, unsafe {
+        hitbox.add(8).cast::<[f32; 4]>().read_unaligned()
+    }) else {
+        if KIND == 1 && phase == 0 && hover != 0 && OVER_IMAGE.replace(false) {
+            handler("leave", 0.0, 0.0);
+        }
+        return;
+    };
+    if KIND == 1 && phase == 0 && hover != 0 {
+        OVER_IMAGE.set(true);
+    }
+    let kind = if KIND == 1 {
+        if phase != 0 {
+            return;
+        }
+        // SAFETY: MouseMoveEvent stores the pressed button at +8.
+        if unsafe { event.cast::<u8>().add(8).read() } == 2 {
+            "drag"
+        } else if hover != 0 {
+            "hover"
+        } else {
+            return;
+        }
+    } else {
+        // SAFETY: down and up share the button and position fields.
+        if !unsafe { is_left_press_inside(event, phase, hitbox) } {
+            return;
+        }
+        if KIND == 0 { "down" } else { "up" }
+    };
+    handler(kind, x, y);
+}
+
 static HOVER_MOVE_CALLBACK: CallbackVtable = CallbackVtable::new(on_hover_move_event as *const c_void);
 static SLIDE_DOWN_CALLBACK: CallbackVtable = CallbackVtable {
     drop: drop_owned_arg,
@@ -302,6 +370,7 @@ unsafe extern "C-unwind" fn on_dialog_press(
 
 // The mouse down, up, move and exit listener Vecs. DISMISS's mouse_down is the second drain, the up Vec on Windows.
 fn pointer_vectors() -> Option<[usize; 4]> {
+    OVERLAY.get()?;
     #[cfg(all(windows, target_arch = "x86_64"))]
     return super::surface_hooks::surface_input::POINTER
         .get()
@@ -1229,17 +1298,17 @@ impl Gpui {
         matches!(HOVER.get(), Some((_, _, _, Some(_), _))) && OVERLAY.get().is_some()
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
     pub(crate) fn menu_scroll(&self, content: Div, key: &'static str, height: f32) -> Div {
         self.scroll_box(key, Some(height), None, None, false, content)
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
     pub(crate) fn reset_menu_scroll(&self, key: &'static str) {
         self.menu_offset(key, |offset| *offset = 0.0);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
     fn menu_offset<R>(&self, key: &'static str, update: impl FnOnce(&mut f32) -> R) -> Option<R> {
         let handles = SCROLL_BOXES.lock().unwrap_or_else(|error| error.into_inner());
         let &address = handles.get(key)?;
@@ -1417,15 +1486,25 @@ impl Gpui {
         self.attach_listener(div, up, [release as usize, 0, 0], &RELEASE_CALLBACK)
     }
 
+    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+    pub(crate) fn clicks_ready() -> bool {
+        super::is_ready() && pointer_vectors().is_some()
+    }
+
+    pub fn attach_left_press_owned(&self, div: Div, arg: &str, handler: fn(&str, *mut c_void)) -> Div {
+        let Some([down, ..]) = pointer_vectors() else {
+            return div;
+        };
+        let [arg, len] = leaked_text::leak(arg);
+        self.attach_listener(div, down, [handler as usize, arg, len], &OWNED_LEFT_CLICK_CALLBACK)
+    }
+
     pub fn attach_left_click_owned(&self, div: Div, arg: &str, handler: fn(&str, *mut c_void)) -> Div {
-        self.attach_mouse_up(
-            div,
-            || {
-                let [arg, len] = leaked_text::leak(arg);
-                [handler as usize, arg, len]
-            },
-            &OWNED_LEFT_CLICK_CALLBACK,
-        )
+        let Some([_, up, ..]) = pointer_vectors() else {
+            return div;
+        };
+        let [arg, len] = leaked_text::leak(arg);
+        self.attach_listener(div, up, [handler as usize, arg, len], &OWNED_LEFT_CLICK_CALLBACK)
     }
 
     pub fn attach_message_click(&self, div: Div, ids: [u64; 2]) -> Div {
@@ -1468,6 +1547,24 @@ impl Gpui {
         let div = self.attach_listener(div, down, words(), &SLIDE_DOWN_CALLBACK);
         let div = self.attach_listener(div, up, [0; 3], &SLIDE_UP_CALLBACK);
         self.attach_listener(div, movement, words(), &SLIDE_MOVE_CALLBACK)
+    }
+
+    pub(crate) fn attach_image_pointer(&self, div: Div, hover: bool, handler: fn(&str, f32, f32)) -> Div {
+        self.image_listeners(div, [handler as usize, usize::from(hover), 0])
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn attach_tile_pointer(&self, div: Div, index: usize, handler: fn(usize, &str, f32, f32)) -> Div {
+        self.image_listeners(div, [handler as usize, 0, index + 1])
+    }
+
+    fn image_listeners(&self, div: Div, words: [usize; 3]) -> Div {
+        let Some([down, up, movement, _]) = pointer_vectors() else {
+            return div;
+        };
+        let div = self.attach_listener(div, down, words, &IMAGE_DOWN);
+        let div = self.attach_listener(div, movement, words, &IMAGE_MOVE);
+        self.attach_listener(div, up, words, &IMAGE_UP)
     }
 
     fn attach_listener<const N: usize>(
@@ -2097,6 +2194,15 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+    fn unavailable_clicks_skip_listener_allocation() {
+        assert!(!Gpui::clicks_ready());
+        let bytes = [42; size_of::<Div>()];
+        let result = Gpui.attach_mouse_up(Div(bytes), || panic!("unexpected listener"), &OWNED_LEFT_CLICK_CALLBACK);
+        assert_eq!(result.0, bytes);
+    }
+
+    #[test]
     fn owned_left_click_hands_its_copy_to_the_handler_and_frees_it() {
         let arg = String::from("message_accessory\x1fmessageTranslate\x1fmessage-translate-1\x1f3");
         let [text, len] = leaked_text::leak(&arg);
@@ -2181,6 +2287,16 @@ mod tests {
 
     fn slide(arg: &str, fraction: f32, _: *mut c_void) {
         SLID.lock().unwrap().push((arg.to_owned(), fraction));
+    }
+
+    #[test]
+    fn image_pointer_is_relative_to_the_visible_preview() {
+        assert_eq!(
+            super::image_position([120., 90.], [20., 30., 400., 120.]),
+            Some([0.25, 0.5])
+        );
+        assert_eq!(super::image_position([19., 90.], [20., 30., 400., 120.]), None);
+        assert_eq!(super::image_position([20., 90.], [20., 30., 0., 120.]), None);
     }
 
     #[test]

@@ -39,6 +39,8 @@ mod native_accessories;
 mod header;
 
 pub(crate) use native_accessories::runtime::append_icon;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use native_accessories::runtime::{gif_folder_node, prepend_gif_collections};
 #[cfg(any(
     all(target_arch = "x86_64", any(windows, target_os = "linux")),
     all(target_os = "macos", target_arch = "aarch64")
@@ -46,6 +48,9 @@ pub(crate) use native_accessories::runtime::append_icon;
 pub(crate) use native_accessories::runtime::append_nickname_icons;
 #[cfg(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))]
 pub(crate) use native_accessories::runtime::hosts_views;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+pub(crate) use native_accessories::runtime::profile_tabs_box;
+pub(crate) use native_accessories::runtime::typing_bar_box;
 
 static MESSAGE_ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ROW_THEME_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -67,6 +72,53 @@ pub(crate) fn was_rendered(channel_id: u64, message_id: u64) -> bool {
         && RENDERED_ROWS
             .lock()
             .is_ok_and(|rows| rows[message_id as usize % ROW_ID_SLOTS] == (channel_id, message_id))
+}
+
+fn reaction_identity(pill: &str) -> Option<(u64, &str, bool)> {
+    let (message, rest) = pill.split_once('-')?;
+    let (emoji, kind) = rest.rsplit_once([':', '-'])?;
+    let burst = match kind {
+        "n" | "N" | "normal" => false,
+        "b" | "B" | "burst" => true,
+        _ => return None,
+    };
+    Some((message.parse().ok()?, emoji, burst))
+}
+
+/// The caller owns the live native reaction Div during its layout callback.
+pub(crate) unsafe fn append_reactors(div: *mut Div, window: usize, app: usize, pill: &str) {
+    let Some((message, emoji, burst)) = reaction_identity(pill) else {
+        return;
+    };
+    let Some(channel) = rendered_channel(message) else {
+        return;
+    };
+    // The animated reaction bar owns a separate view from MessageRow.
+    // Remember it even while the plugin is waiting on the reactors request.
+    let view = Gpui::rendered_view_id(window as *mut c_void);
+    if view != 0 {
+        ROW_VIEWS.lock().unwrap_or_else(|error| error.into_inner()).insert(view);
+    }
+    let Some(entry) = super::message_accessories::reaction_stack(channel, message, emoji, burst) else {
+        return;
+    };
+    gpui::render_with_app(app as *mut _, || {
+        let g = Gpui;
+        // Each native pill scopes its own child IDs.
+        static IDS: Places<6> = Places::new();
+        let control = std::cell::Cell::new(0usize);
+        let next = || {
+            let i = control.replace(control.get() + 1);
+            IDS.get(i, || format!("reactor-{i}"))
+        };
+        let stack = crate::components::settings::tabs::plugins::render_message_accessory_node(
+            &g, &entry, channel, message, &next,
+        );
+        let padded = g.style(g.div(), |style| style.px::<1>(style.layout.padding + 24, 8.0));
+        let padded = g.child(padded, g.block_mouse(stack));
+        // SAFETY: the layout callback owns this Div until the original runs.
+        unsafe { div.write(g.child(div.read(), padded)) };
+    });
 }
 
 fn rendered_channel(message_id: u64) -> Option<u64> {
@@ -939,6 +991,11 @@ pub(crate) fn on_message_click(words: [u64; 2]) -> u8 {
     }
 }
 
+fn on_reveal_keyword_message(words: [u64; 2], app: *mut c_void) {
+    crate::api::state::reveal_keyword_message(RowClick::from_words(words).message.0);
+    Gpui::notify_current_view(app);
+}
+
 fn on_toggle_collapsed_deleted(words: [u64; 2], app: *mut c_void) {
     crate::api::state::toggle_deleted_collapsed(RowClick::from_words(words).message.0);
     Gpui::notify_current_view(app);
@@ -1322,7 +1379,7 @@ fn decorations_in(
 
 thread_local! {
     static DELETED_TEXT_OVERRIDE: Cell<bool> = const { Cell::new(false) };
-    static RENDERING_ROW: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    pub(crate) static RENDERING_ROW: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
 }
 
 static HEADER_DECORATIONS: AtomicBool = AtomicBool::new(false);
@@ -1467,7 +1524,8 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
             g.into_any(hidden_wrapper(&g, orig), out.cast());
             return;
         }
-        if ov.deleted && ov.collapsed && !ov.collapsed_expanded {
+        let keyword = ov.keyword_collapsed && !ov.keyword_expanded;
+        if keyword || (ov.deleted && ov.collapsed && !ov.collapsed_expanded) {
             let g = Gpui;
             let mut bar = g.style(g.flex(g.div()), |style| {
                 style.width(1.0);
@@ -1482,9 +1540,18 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
                 &g,
                 bar,
                 RowClick::of_row(MessageId(row_msg_id), row_ch_id),
-                on_toggle_collapsed_deleted,
+                if keyword {
+                    on_reveal_keyword_message
+                } else {
+                    on_toggle_collapsed_deleted
+                },
             );
-            bar = g.child(bar, g.text("1 deleted message", 13.0, 500.0, [0.0, 0.85, 0.61, 0.9]));
+            let label = if keyword {
+                "1 blocked message"
+            } else {
+                "1 deleted message"
+            };
+            bar = g.child(bar, g.text(label, 13.0, 500.0, [0.0, 0.85, 0.61, 0.9]));
             bar = g.child(bar, g.text("— Show message", 13.0, 400.0, [0.61, 0.06, 0.62, 1.0]));
             let mut wrap = g.style(g.flex_col(g.flex(g.div())), |style| {
                 style.width(1.0);
@@ -1496,6 +1563,19 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
         }
     }
 
+    use super::content_warning::{self, Display};
+    let warning = content_warning::display(row_msg_id, || {
+        msg_override
+            .as_ref()
+            .and_then(|row| row.content.clone())
+            .or_else(|| rendered_message_content(row_self))
+    });
+    if let Display::Cover { key, click } = warning {
+        let g = Gpui;
+        let cover = content_warning::cover(&g, hidden_wrapper(&g, orig), row_msg_id, key, click);
+        g.into_any(cover, out.cast());
+        return;
+    }
     let has_visual_override = msg_override.as_ref().is_some_and(|ov| {
         ov.hide_media
             || ov.media_removed
@@ -1511,6 +1591,7 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
         && (crate::api::gateway::has_before(MESSAGE_CLICK) || crate::api::gateway::has_after(MESSAGE_CLICK));
     if !has_visual_override
         && !clicks
+        && warning == Display::Original
         && !ROW_SLOTS
             .iter()
             .any(|slot| crate::plugin_api::extensions::has_visible_slot(slot))
@@ -1560,13 +1641,45 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
         let index = accessory_index(accessory_children.len(), child.position);
         accessory_children.insert(index, child.entry);
     }
+    if super::message_accessories::hides_message(row_ch_id, row_msg_id) {
+        let g = Gpui;
+        g.into_any(hidden_wrapper(&g, orig), out.cast());
+        return;
+    }
+    let accessory_warning = super::message_accessories::content_warning(row_ch_id, row_msg_id);
+    if let Some(click) = accessory_warning
+        && (click || hovered_message_id() != row_msg_id)
+    {
+        let g = Gpui;
+        let mut bar = g.style(g.flex(g.div()), |style| {
+            style.width(1.0);
+            style.px::<4>(style.layout.padding, 8.0);
+            style.background([0.61, 0.06, 0.62, 0.12]);
+        });
+        let label = if click {
+            "Click to reveal message"
+        } else {
+            "Hover to reveal message"
+        };
+        bar = g.child(bar, g.text(label, 13.0, 500.0, [0.61, 0.06, 0.62, 1.0]));
+        bar = if click {
+            g.attach_left_click_ids(bar, [row_ch_id, row_msg_id], super::message_accessories::reveal)
+        } else {
+            g.attach_hover_id(bar, row_msg_id, &HOVERED_ROW_MSG_ID, on_row_hover_change)
+        };
+        let wrapper = g.child(g.flex_col(g.flex(g.div())), hidden_wrapper(&g, orig));
+        g.into_any(g.child(wrapper, bar), out.cast());
+        return;
+    }
     let accessories: Vec<_> = accessory_children.into_iter().flatten().collect();
     if decorations.is_empty()
         && nickname_icons.is_empty()
         && accessories.is_empty()
+        && accessory_warning.is_none()
         && popovers.is_empty()
         && !has_visual_override
         && !clicks
+        && warning == Display::Original
     {
         return;
     }
@@ -1603,7 +1716,10 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
             style.px::<4>(style.layout.corner_radii, 4.0);
         }
     });
-    if !popovers.is_empty() && row_msg_id != 0 {
+    if let Display::Hovered(key) = warning {
+        outer = content_warning::hover(&g, outer, key);
+    }
+    if (!popovers.is_empty() || accessory_warning.is_some()) && row_msg_id != 0 {
         outer = g.attach_hover_id(outer, row_msg_id, &HOVERED_ROW_MSG_ID, on_row_hover_change);
     }
     if clicks {
@@ -1869,25 +1985,33 @@ pub(crate) fn append_hover_bar_buttons(bar: usize, message: u64) -> usize {
     native_accessories::runtime::append_popover_buttons(bar, entries, row)
 }
 
+fn popover_divider(g: &Gpui) -> Div {
+    let rule = g.style(g.div(), |style| {
+        style.px::<1>(style.layout.size, 1.0);
+        style.px::<1>(style.layout.size + 8, 24.0);
+        style.background([0.0, 0.0, 1.0, 0.12]);
+    });
+    let gap = g.style(g.div(), |style| {
+        style.px::<1>(style.layout.padding + 8, 4.0);
+        style.px::<1>(style.layout.padding + 24, 4.0);
+        style.flex_shrink(0.0);
+    });
+    g.child(gap, rule)
+}
+
 fn popover_bar(g: &Gpui, entries: &[ExtensionEntry], row: RowIds) -> Div {
     let mut track = g.style(g.flex(g.div()), |style| {
         style.put(style.layout.align_items, 4u8);
         style.flex_shrink(0.0);
     });
     let mut width = 0.0;
-    for entry in entries {
-        if entry.meta["separator"].as_bool() == Some(true) {
-            let rule = g.style(g.div(), |style| {
-                style.px::<1>(style.layout.size, 1.0);
-                style.px::<1>(style.layout.size + 8, 24.0);
-                style.background([0.0, 0.0, 1.0, 0.12]);
-            });
-            let gap = g.style(g.div(), |style| {
-                style.px::<1>(style.layout.padding + 8, 4.0);
-                style.px::<1>(style.layout.padding + 24, 4.0);
-                style.flex_shrink(0.0);
-            });
-            track = g.child(track, g.child(gap, rule));
+    let is_quick_reaction = |entry: &ExtensionEntry| entry.owner == "MoreQuickReactions" && entry.meta["reactionEmoji"] == true;
+    let (reactions, actions): (Vec<_>, Vec<_>) = entries.iter().partition(|entry| is_quick_reaction(entry));
+    for entry in reactions.iter().chain(actions.iter()).copied() {
+        if actions.first().is_some_and(|first| std::ptr::eq(*first, entry)) && !reactions.is_empty()
+            || entry.meta["separator"] == true
+        {
+            track = g.child(track, popover_divider(g));
             width += POPOVER_SEPARATOR_WIDTH;
         }
         let mut arg = slot_arg(RowKind::Popover, entry, row);
@@ -1915,7 +2039,42 @@ fn popover_bar(g: &Gpui, entries: &[ExtensionEntry], row: RowIds) -> Div {
             .map(str::trim)
             .filter(|text| !text.is_empty())
             .map_or_else(|| short_label(entry, 64), str::to_owned);
+        let emoji = entry.meta["image"]
+            .as_str()
+            .and_then(|url| url.strip_prefix("https://cdn.discordapp.com/emojis/"))
+            .and_then(|path| path.strip_suffix(".png"))
+            .and_then(|id| id.parse::<u64>().ok())
+            .and_then(|id| super::notifications::loaded_image(&format!(
+                "https://cdn.discordapp.com/emojis/{id}.png?size=96&quality=lossless"
+            )));
         let mut button = match g.valid_icon(&entry.meta) {
+            None if emoji.is_some() || entry.meta["reactionEmoji"] == true => {
+                let glyph = match emoji {
+                    Some((asset, _)) => g.image(asset, POPOVER_ICON_SIZE),
+                    None => g.text(
+                        if entry.meta["image"].is_string() {
+                            "…"
+                        } else {
+                            &tooltip
+                        },
+                        16.0,
+                        500.0,
+                        [0.0, 0.0, 0.7, 1.0],
+                    ),
+                };
+                width += POPOVER_BUTTON_SIZE;
+                let (_, _, bg) = Gpui::slot_icon_colors(&entry.meta);
+                g.slot_glyph_button_owned(
+                    id,
+                    &arg,
+                    &tooltip,
+                    glyph,
+                    POPOVER_BUTTON_SIZE,
+                    POPOVER_BUTTON_RADIUS,
+                    bg,
+                    click,
+                )
+            }
             Some(icon) => {
                 let color = match (disabled, entry.meta["dangerous"].as_bool() == Some(true)) {
                     (true, _) => json!({ "color": "muted" }),
@@ -1959,6 +2118,10 @@ fn popover_bar(g: &Gpui, entries: &[ExtensionEntry], row: RowIds) -> Div {
             button = g.attach_hover_id(button, key, &POPOVER_HOVERED, on_popover_tooltip);
         }
         track = g.child(track, button);
+    }
+    if actions.is_empty() && !reactions.is_empty() {
+        track = g.child(track, popover_divider(g));
+        width += POPOVER_SEPARATOR_WIDTH;
     }
     let visible = width.min(POPOVER_MOST_VISIBLE);
     let overflow = width - visible;
@@ -2409,6 +2572,14 @@ mod tests {
         };
         assert_eq!(without_channel.words(), [1234, 0]);
         assert_eq!(RowClick::from_words([1234, 0]), without_channel);
+    }
+
+    #[test]
+    fn reaction_ids_match_unicode_custom_and_burst_pills_only() {
+        assert_eq!(super::reaction_identity("42-💔:n"), Some((42, "💔", false)));
+        assert_eq!(super::reaction_identity("42-qa:44-b"), Some((42, "qa:44", true)));
+        assert_eq!(super::reaction_identity("add-42"), None);
+        assert_eq!(super::reaction_identity("42-qa:44"), None);
     }
 
     #[test]
