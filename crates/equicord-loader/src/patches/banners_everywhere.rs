@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::mem::transmute;
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,6 +23,7 @@ const PALETTE: usize = 0x30;
 const NONE: u8 = u8::MAX;
 const NO_PALETTE: u8 = 2;
 const COVER: u8 = 0;
+const WRAPPER: usize = 0x80;
 
 static ROWS: OnceLock<Vec<Row>> = OnceLock::new();
 static BANNERS: RwLock<Option<HashMap<u64, String>>> = RwLock::new(None);
@@ -220,8 +221,14 @@ fn locate(image: &Image, targets: &Targets) -> Result<Found, String> {
             user_id: row.user_id,
             nameplate: nameplate(image, row.at)?,
         });
-        let nested: Vec<_> = image
-            .callees(row.at, Callees::CALLS)
+        let called: BTreeSet<_> = image.callees(row.at, Callees::CALLS).into_iter().collect();
+        let wrapped = called
+            .iter()
+            .filter(|&&at| image.function_bounds(at).is_some_and(|(start, end)| end - start < WRAPPER))
+            .flat_map(|&at| image.callees(at, Callees::CALLS));
+        let nested: Vec<_> = wrapped
+            .chain(called.iter().copied())
+            .collect::<BTreeSet<_>>()
             .into_iter()
             .filter_map(|builder| {
                 let calls = image.branches_of(builder, Callees::CALLS);

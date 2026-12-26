@@ -529,7 +529,9 @@ pub(super) fn picture_play(image: &Image, size: usize) -> Result<usize, String> 
         .function_bounds(hover.site)
         .ok_or("hover renderer has no bounds")?;
     let mut picture = None;
-    flow::walk(image, start, end, |insn, state| {
+    let mut playing = None;
+    let mut forced = std::collections::BTreeSet::new();
+    let stored = flow::walk(image, start, end, |insn, state| {
         if insn.at < hover.site
             && matches!(insn.op, Op::Call(_))
             && let Value::Stack(base) = state.argument(0)
@@ -541,17 +543,35 @@ pub(super) fn picture_play(image: &Image, size: usize) -> Result<usize, String> 
         }
         if insn.at > hover.site
             && let Some(base) = picture
-            && let Op::Store { src, mem, size: 1, .. } = insn.op
-            && state.operand(src) == Value::Returned(Some(hover.plays))
-            && let Value::Stack(at) = state.address(mem, 0)
-            && let Ok(play) = usize::try_from(at - base)
-            && play < size
         {
-            return ControlFlow::Break(play);
+            if matches!(insn.op, Op::Call(_))
+                && playing.is_none()
+                && state.argument(1) == Value::Stack(base)
+                && let Value::Stack(copy) = state.argument(0)
+                && copy.abs_diff(base) >= size as u64
+            {
+                playing = Some(copy);
+            }
+            if let Op::Store { src, mem, size: 1, .. } = insn.op
+                && let Value::Stack(at) = state.address(mem, 0)
+            {
+                let within = |base: i64| usize::try_from(at - base).ok().filter(|&play| play < size);
+                match state.operand(src) {
+                    Value::Returned(Some(plays)) if plays == hover.plays => {
+                        if let Some(play) = within(base) {
+                            return ControlFlow::Break(play);
+                        }
+                    }
+                    Value::Constant(1) => forced.extend(playing.and_then(within)),
+                    _ => {}
+                }
+            }
         }
         ControlFlow::Continue(())
-    })
-    .ok_or_else(|| "hover renderer did not store playback in the picture".to_owned())
+    });
+    stored
+        .or_else(|| forced.pop_first().filter(|_| forced.is_empty()))
+        .ok_or_else(|| "hover renderer did not store playback in the picture".to_owned())
 }
 
 fn locate(image: &Image) -> Result<Found, String> {
