@@ -219,6 +219,7 @@ pub struct Source {
     enabled: bool,
     required: bool,
     vencord: bool,
+    deadbolt: bool,
     modified: bool,
     userplugin: bool,
     patches: Vec<Value>,
@@ -585,6 +586,7 @@ fn parse_cow(code: Cow<'static, str>, userplugin: bool) -> Result<Source, String
     let mut enabled = false;
     let mut required = false;
     let mut vencord = false;
+    let mut deadbolt = false;
     let mut modified = false;
     let mut patches = Vec::new();
     let mut tags: Vec<&'static str> = Vec::new();
@@ -608,6 +610,7 @@ fn parse_cow(code: Cow<'static, str>, userplugin: bool) -> Result<Source, String
             "required" => required = value == "true",
             "requiresRestart" => manifest[field] = Value::Bool(value == "true"),
             "vencord" => vencord = value == "true",
+            "deadbolt" => deadbolt = value == "true",
             "modified" => modified = value == "true",
             "patch" => patches.push(serde_json::from_str(value).map_err(|err| format!("a @patch is not JSON: {err}"))?),
             "tags" => {
@@ -646,6 +649,7 @@ fn parse_cow(code: Cow<'static, str>, userplugin: bool) -> Result<Source, String
         enabled,
         required,
         vencord,
+        deadbolt,
         modified,
         userplugin,
         patches,
