@@ -884,6 +884,7 @@ declare namespace Equicord {
             repeating?: boolean;
         } | null;
         setDevBanner?(text: string | null): boolean;
+        setEmojiImages?(folder: string | null): boolean;
         setTypingTweaks?(data: {
             showAvatars: boolean;
             showRoleColors: boolean;

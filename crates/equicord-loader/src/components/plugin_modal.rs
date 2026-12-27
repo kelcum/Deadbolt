@@ -1344,7 +1344,7 @@ pub(super) fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
                 (true, ..) => g.div(),
                 (false, Some(width), Some(height)) => g.wide_image(src, width, height),
                 (false, None, Some(height)) => g.animated_cover_fill_width(src, height, radius, 0),
-                (false, ..) => g.rounded_image_with_radius(src, size, radius),
+                (false, ..) => g.moving_image(src, size, radius),
             };
             match node["pointer"].as_str() {
                 Some(mode @ ("drag" | "hover")) => g.attach_image_pointer(image, mode == "hover", |kind, x, y| {
