@@ -356,22 +356,42 @@ fn reads_run_bold(image: &Image, callee: usize) -> bool {
     if arguments::forwards(image, callee, 4).is_err() {
         return false;
     }
-    let found = flow::walk::<()>(image, start, end, |insn, state| {
-        if let Op::Load { size: 1, mem, .. } = insn.op
+    loads_bold(image, start, end, 0)
+        || flow::walk::<()>(image, start, end, |insn, state| {
+            if let Op::Call(target) = insn.op
+                && state.argument(1) == FlowValue::Argument(0)
+                && state.argument(2) == FlowValue::Argument(1)
+                && let Some(reader) = called(image, target)
+                && let Some((from, to)) = image.function_bounds(reader).filter(|&(from, _)| from == reader)
+                && loads_bold(image, from, to, 1)
+            {
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        })
+        .is_some()
+}
+
+fn loads_bold(image: &Image, start: usize, end: usize, runs: u8) -> bool {
+    flow::walk::<()>(image, start, end, |insn, state| {
+        let (Op::Load { size: 1, .. } | Op::Compare { .. }) = insn.op else {
+            return ControlFlow::Continue(());
+        };
+        if let Some(mem) = insn.mem
             && matches!(
                 state.load(mem, 0, 1),
                 FlowValue::Loaded {
-                    from: Holder::Argument(0),
+                    from: Holder::Argument(from),
                     offset: RUN_BOLD_OFFSET,
                     size: 1,
-                }
+                } if from == runs
             )
         {
             return ControlFlow::Break(());
         }
         ControlFlow::Continue(())
-    });
-    found.is_some()
+    })
+    .is_some()
 }
 
 pub(crate) fn locate(image: &Image) -> Result<Vec<(usize, usize)>, String> {

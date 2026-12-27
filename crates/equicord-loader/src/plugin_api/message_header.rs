@@ -57,7 +57,20 @@ fn called(image: &Image, target: Target) -> Option<usize> {
 pub fn locate(image: &Image) -> Result<Vec<HeaderTarget>, String> {
     let referencing = |needle: &[u8]| crate::patches::locate::functions_referencing(image, needle);
     let both = |first: &[u8], second: &[u8]| -> Vec<usize> {
-        referencing(first).intersection(&referencing(second)).copied().collect()
+        let (helpers, holders) = (referencing(first), referencing(second));
+        let direct: Vec<usize> = helpers.intersection(&holders).copied().collect();
+        if !direct.is_empty() {
+            return direct;
+        }
+        let mut callers: Vec<usize> = helpers
+            .iter()
+            .flat_map(|&helper| image.callers(helper))
+            .filter_map(|site| image.function_start(site))
+            .filter(|caller| holders.contains(caller))
+            .collect();
+        callers.sort_unstable();
+        callers.dedup();
+        callers
     };
     let builders = both(b"\x0fmessage-author-", b"username-badges");
     let assemblers = both(b"message-time-line", b"name-colon");
@@ -107,10 +120,29 @@ fn box_calls(image: &Image, append: usize) -> Result<[usize; 2], String> {
     Ok([node, reserve])
 }
 
+fn formats_argument(image: &Image, helper: usize, template: usize) -> bool {
+    let Some((from, to)) = image.function_bounds(helper).filter(|&(from, _)| from == helper) else {
+        return false;
+    };
+    flow::walk::<()>(image, from, to, |insn, state| {
+        if let Op::Call(_) = insn.op
+            && let Some(at) = (0..4).position(|n| state.argument(n) == Value::Address(template))
+            && let Value::Stack(arguments) = state.argument(at + 1)
+            && let id @ Value::Stack(_) = state.pointee(Value::Stack(arguments))
+            && state.pointee(id) == Value::Argument(0)
+        {
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    })
+    .is_some()
+}
+
 fn locate_copy(image: &Image, builder: usize, assembler: usize, template: usize) -> Result<HeaderTarget, String> {
     let (from, to) = image
         .function_bounds(builder)
         .ok_or("message header builder bounds missing")?;
+    let authors = crate::patches::locate::functions_referencing(image, b"\x0fmessage-author-");
     let mut formatted = None;
     let mut message = None;
     flow::walk::<()>(image, from, to, |insn, state| {
@@ -121,16 +153,36 @@ fn locate_copy(image: &Image, builder: usize, assembler: usize, template: usize)
             && let Value::Stack(arguments) = state.argument(at + 1)
             && let Value::Stack(id) = state.pointee(Value::Stack(arguments))
         {
-            formatted = Some(id);
+            formatted = Some((Some(id), state.pointee(Value::Stack(id))));
+        }
+        if formatted.is_none()
+            && let value @ Value::Loaded { .. } = state.argument(0)
+            && let Some(helper) = called(image, target)
+            && authors.contains(&helper)
+            && formats_argument(image, helper, template)
+        {
+            formatted = Some((None, value));
         }
         if called(image, target) == Some(assembler)
             && let Value::Stack(parts) = state.argument(1)
-            && let Some(id) = formatted
+            && let Some((id, value)) = formatted
         {
-            let found: Vec<usize> = (0..0x100)
-                .step_by(8)
-                .filter(|&offset| state.pointee(Value::Stack(parts + offset as i64)) == Value::Stack(id))
-                .collect();
+            let holding = |same: &dyn Fn(Value) -> bool| -> Vec<usize> {
+                (0..0x100)
+                    .step_by(8)
+                    .filter(|&offset| same(state.pointee(Value::Stack(parts + offset as i64))))
+                    .collect()
+            };
+            let mut found = holding(&|held| id.is_some_and(|id| held == Value::Stack(id)));
+            if found.is_empty()
+                && let Value::Loaded {
+                    from: Holder::Argument(_),
+                    size: 8,
+                    ..
+                } = value
+            {
+                found = holding(&|held| matches!(held, Value::Stack(_)) && state.pointee(held) == value);
+            }
             message = Some(found);
         }
         ControlFlow::Continue(())
@@ -163,7 +215,22 @@ fn locate_copy(image: &Image, builder: usize, assembler: usize, template: usize)
         )
         .named(name)
     };
-    let time_line = site(b"message-time-line", "message-time-line node")?;
+    let time_line = match site(b"message-time-line", "message-time-line node") {
+        Ok(at) => at,
+        Err(_) => {
+            let helpers = crate::patches::locate::functions_referencing(image, b"message-time-line");
+            choose(
+                image
+                    .calls_in(from, to)
+                    .into_iter()
+                    .filter(|(_, callee)| helpers.contains(callee))
+                    .map(|(at, _)| at),
+                Survivors::One,
+                Ok,
+            )
+            .named("message-time-line helper call")?
+        }
+    };
     let colon = site(b"name-colon", "name-colon text")?;
     let mut compact = Vec::new();
     let mut styles: Vec<usize> = Vec::new();
