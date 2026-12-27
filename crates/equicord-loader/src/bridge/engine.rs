@@ -767,6 +767,7 @@ impl Engine {
             restart_needed: source.manifest["requiresRestart"] == true,
             required: source.required,
             vencord: source.vencord,
+            deadbolt: source.deadbolt,
             modified: source.modified,
             enabled_by_default: source.enabled,
             userplugin: source.userplugin,

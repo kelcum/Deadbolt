@@ -8,6 +8,7 @@ import { bundleQuickCss } from "./bundleQuickCss.ts";
 const root = import.meta.dirname;
 const out = join(root, "../dist/plugins");
 const entries = await readdir(root, { withFileTypes: true });
+const deadbolt = new Set<string>(JSON.parse(await readFile(join(root, "deadbolt.json"), "utf8")));
 const names = entries.filter(entry => entry.isDirectory() && existsSync(join(root, entry.name, "index.ts"))).map(entry => entry.name);
 
 // Runs the bundle once against a stub equicord to read what it passes to definePlugin.
@@ -65,6 +66,7 @@ const bundles = result.outputFiles.map(file => {
         ...plugin.required ? [["required", true]] : [],
         ...plugin.requiresRestart ? [["requiresRestart", true]] : [],
         ...plugin.isVencord ? [["vencord", true]] : [],
+        ...deadbolt.has(dir) ? [["deadbolt", true]] : [],
         ...plugin.isModified ? [["modified", true]] : [],
         ...(plugin.patches ?? []).map(patch => ["patch", JSON.stringify(patch)]),
     ];

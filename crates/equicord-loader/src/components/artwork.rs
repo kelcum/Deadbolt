@@ -19,6 +19,7 @@ pub const FOLDER: &str = "equicord/settings/folder.svg";
 pub const GITHUB: &str = "equicord/settings/github.svg";
 pub const VENCORD_BADGE: &str = "equicord/settings/vencord-badge.png";
 pub const EQUICORD_BADGE: &str = "equicord/settings/equicord-badge.png";
+pub const DEADBOLT_BADGE: &str = "equicord/settings/deadbolt-badge.png";
 pub const MODIFIED_BADGE: &str = "equicord/settings/modified-badge.png";
 pub const USERPLUGIN_BADGE: &str = "equicord/settings/userplugin-badge.png";
 pub const CHEVRON_RIGHT: &str = "equicord/settings/chevron-right.svg";
@@ -57,6 +58,7 @@ static ASSETS: &[(&str, &[u8])] = &[
     (FOLDER, include_bytes!("../assets/folder-icon.svg")),
     (GITHUB, include_bytes!("../assets/github-icon.svg")),
     (VENCORD_BADGE, include_bytes!("../assets/vencord-badge.png")),
+    (DEADBOLT_BADGE, include_bytes!("../assets/deadbolt-badge.png")),
     (EQUICORD_BADGE, include_bytes!("../assets/equicord-badge.png")),
     (MODIFIED_BADGE, include_bytes!("../assets/modified-badge.png")),
     (USERPLUGIN_BADGE, include_bytes!("../assets/userplugin-badge.png")),

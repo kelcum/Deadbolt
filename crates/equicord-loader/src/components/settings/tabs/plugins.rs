@@ -53,6 +53,9 @@ const SHOW_ALL: &str = "show-all";
 const SHOW_ENABLED: &str = "show-enabled";
 const SHOW_DISABLED: &str = "show-disabled";
 const SHOW_FAVORITES: &str = "show-favorites";
+const SHOW_DEADBOLT: &str = "show-deadbolt";
+const SHOW_EQUICORD: &str = "show-equicord";
+const SHOW_VENCORD: &str = "show-vencord";
 const SHOW_USERPLUGINS: &str = "show-userplugins";
 const FAVORITES_KEY: &str = "plugins.favorites";
 
@@ -70,7 +73,7 @@ const RESET_MODAL_ASK: Ask = Ask {
     action: reset_modal_plugin,
 };
 
-const STATUSES: [Choice; 5] = [
+const STATUSES: [Choice; 8] = [
     Choice {
         label: "Show All",
         value: SHOW_ALL,
@@ -89,6 +92,21 @@ const STATUSES: [Choice; 5] = [
     Choice {
         label: "Show Favorites",
         value: SHOW_FAVORITES,
+        icon: None,
+    },
+    Choice {
+        label: "Show Deadbolt",
+        value: SHOW_DEADBOLT,
+        icon: None,
+    },
+    Choice {
+        label: "Show Equicord",
+        value: SHOW_EQUICORD,
+        icon: None,
+    },
+    Choice {
+        label: "Show Vencord",
+        value: SHOW_VENCORD,
         icon: None,
     },
     Choice {
@@ -522,6 +540,8 @@ fn build_card_meta(plugin: &'static Plugin) -> &'static CardMeta {
     #[cfg(any(windows, target_os = "macos"))]
     let source_badge = if plugin.userplugin {
         artwork::USERPLUGIN_BADGE
+    } else if plugin.deadbolt {
+        artwork::DEADBOLT_BADGE
     } else if plugin.modified {
         artwork::MODIFIED_BADGE
     } else if plugin.vencord {
@@ -852,6 +872,9 @@ fn shown(plugin: &Plugin, enabled: bool, search: &str, status: &str, tags: &[&st
         SHOW_ENABLED => enabled,
         SHOW_DISABLED => !enabled,
         SHOW_FAVORITES => is_favorite(plugin.name),
+        SHOW_DEADBOLT => plugin.deadbolt,
+        SHOW_EQUICORD => !plugin.deadbolt && !plugin.vencord && !plugin.userplugin,
+        SHOW_VENCORD => plugin.vencord && !plugin.deadbolt,
         SHOW_USERPLUGINS => plugin.userplugin,
         _ => true,
     };
@@ -886,6 +909,9 @@ fn shown_fast(
         SHOW_ENABLED => enabled,
         SHOW_DISABLED => !enabled,
         SHOW_FAVORITES => favs.contains(plugin.name),
+        SHOW_DEADBOLT => plugin.deadbolt,
+        SHOW_EQUICORD => !plugin.deadbolt && !plugin.vencord && !plugin.userplugin,
+        SHOW_VENCORD => plugin.vencord && !plugin.deadbolt,
         SHOW_USERPLUGINS => plugin.userplugin,
         _ => true,
     };
@@ -2502,6 +2528,8 @@ pub(crate) fn modal(g: &Gpui, name: &str) -> Div {
     });
     if plugin.userplugin {
         badges = g.child(badges, chip(g, "Userplugin"));
+    } else if plugin.deadbolt {
+        badges = g.child(badges, chip(g, "Deadbolt"));
     } else if matches!(plugin.name, "NoTrack" | "DevTools" | "NoBuildExpiry" | "Settings") {
         badges = g.child(badges, chip(g, "Native"));
     } else if plugin.modified {
@@ -2847,7 +2875,7 @@ pub fn render(g: &Gpui) -> Div {
     ) {
         filters = g.child(filters, input);
     }
-    let statuses = &STATUSES[..if user > 0 { 5 } else { 4 }];
+    let statuses = &STATUSES[..if user > 0 { 8 } else { 7 }];
     let tags = cached_tags(&plugins);
     let controls = halves(
         g,
@@ -3124,6 +3152,13 @@ mod tests {
         assert!(shown(&PLUGIN, false, "", SHOW_DISABLED, &[]));
         assert!(!shown(&PLUGIN, true, "", SHOW_DISABLED, &[]));
         assert!(!shown(&PLUGIN, true, "", SHOW_USERPLUGINS, &[]));
+        let ours = Plugin { deadbolt: true, ..Plugin::DEFAULT };
+        let upstream = Plugin { vencord: true, ..Plugin::DEFAULT };
+        for (plugin, status) in [(&ours, SHOW_DEADBOLT), (&PLUGIN, SHOW_EQUICORD), (&upstream, SHOW_VENCORD)] {
+            for other in [SHOW_DEADBOLT, SHOW_EQUICORD, SHOW_VENCORD] {
+                assert_eq!(shown(plugin, false, "", other, &[]), other == status);
+            }
+        }
         assert!(shown(&user, false, "", SHOW_USERPLUGINS, &[]));
         assert!(shown(&PLUGIN, true, "", SHOW_ALL, &["Servers"]));
         assert!(shown(&PLUGIN, true, "", SHOW_ALL, &["Servers", "Organisation"]));
