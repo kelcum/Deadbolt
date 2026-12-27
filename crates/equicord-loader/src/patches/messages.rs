@@ -20,7 +20,7 @@ use crate::utils::flow::{self, Holder};
 use crate::utils::hook::Hook;
 #[cfg(not(target_arch = "aarch64"))]
 use crate::utils::hook::replace_direct_call;
-use crate::utils::image::{Callees, Image, Slots, Survivors, choose};
+use crate::utils::image::{Callees, Chosen, Image, Slots, Survivors, choose};
 use crate::utils::intern::Interner;
 use crate::utils::ops::{Addressing, Mem, Op, Operand, Target};
 
@@ -874,13 +874,30 @@ fn field_offsets(image: &Image, (start, end): (usize, usize), channel: usize) ->
 }
 
 fn locate(image: &Image) -> Result<(usize, usize, usize), String> {
-    image
-        .choose_in_file(&[b"messages.rs"], 79, Survivors::One, |bounds| {
-            let channel = channel_offset(image, bounds)?;
-            field_offsets(image, bounds, channel)?;
-            Ok((bounds.0, create_fn(image, bounds)?, channel))
+    let mut passed = Vec::new();
+    let chosen = image.choose_in_file(&[b"messages.rs"], 79, Survivors::One, |bounds| {
+        let channel = channel_offset(image, bounds)?;
+        field_offsets(image, bounds, channel)?;
+        let found = (bounds.0, create_fn(image, bounds)?, channel);
+        passed.push(found);
+        Ok(found)
+    });
+    if !matches!(chosen, Chosen::Ambiguous(_)) || image.arm64 {
+        return chosen.named("messages: send poll");
+    }
+    passed.sort_unstable();
+    passed.dedup();
+    let embeds_the_rest = |&(poll, create, channel): &(usize, usize, usize)| {
+        inlined_sends(image, poll, create, channel).is_ok_and(|(_, sites, _)| {
+            passed.iter().all(|&(other, ..)| {
+                other == poll || sites.iter().any(|&site| image.function_start(site) == Some(other))
+            })
         })
-        .named("messages: send poll")
+    };
+    match passed.iter().copied().filter(embeds_the_rest).collect::<Vec<_>>()[..] {
+        [found] => Ok(found),
+        _ => chosen.named("messages: send poll"),
+    }
 }
 
 type Copies = (usize, Vec<usize>, Vec<usize>);
