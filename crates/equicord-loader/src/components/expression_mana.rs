@@ -5,9 +5,10 @@ use std::ffi::c_void;
 use std::ops::ControlFlow;
 use std::sync::OnceLock;
 
-use iced_x86::Mnemonic;
+use iced_x86::{Mnemonic, Register};
 
 use super::{arguments, code, one, references, replace_direct_call};
+use crate::patches::locate::x86_code;
 use crate::utils::{
     flow::{self, Value},
     image::Image,
@@ -581,7 +582,7 @@ thread_local! {
 
 fn install_tab(image: &Image, tabs_append: usize) -> Result<(), String> {
     let (collector, label) = locate_stock_tabs(image, tabs_append)?;
-    let [id, interaction_id, position] = locate_stock_tab_identity(image, collector.1)?;
+    let [id, interaction_id, position] = locate_stock_tab_identity(image, image.function_start(label.0).ok_or("Mana tab builder missing")?)?;
     let message = locate_tab_message(image, position.0)?;
     replace_direct_call(
         image,
@@ -757,7 +758,7 @@ fn locate_stock_tabs(image: &Image, tabs_append: usize) -> Result<(CallSite, Cal
     }
 
     let label_sources = references(image, b"EXPRESSION_PICKER_SOUNDMOJI");
-    let label = one(
+    let labels = |start, end| {
         image.calls_in(start, end).into_iter().filter(|&(_, candidate)| {
             let Some((first, last)) = image.function_bounds(candidate) else {
                 return false;
@@ -765,7 +766,14 @@ fn locate_stock_tabs(image: &Image, tabs_append: usize) -> Result<(CallSite, Cal
             candidate == first
                 && label_sources.iter().any(|site| (first..last).contains(site))
                 && arguments::forwards(image, candidate, 2).is_ok()
-        }),
+        })
+    };
+    let outlined = image.calls_in(start, end).into_iter().filter_map(|(_, builder)| {
+        let (first, last) = image.function_bounds(builder)?;
+        (first == builder && image.call_refs(builder).len() == 1).then_some((first, last))
+    });
+    let label = one(
+        labels(start, end).chain(outlined.flat_map(|(first, last)| labels(first, last))),
         "Mana native tab label builder missing or ambiguous",
     )?;
     let collector_call = one(
@@ -778,9 +786,35 @@ fn locate_stock_tabs(image: &Image, tabs_append: usize) -> Result<(CallSite, Cal
     Ok(((collector_call, collector), label))
 }
 
-fn locate_stock_tab_identity(image: &Image, collector: usize) -> Result<[CallSite; 3], String> {
+fn keeps_table(image: &Image, table: usize, first: usize, second: usize) -> bool {
+    let code = x86_code(image, table, second);
+    let Some((load, rest)) = code.split_first() else {
+        return false;
+    };
+    let register = load.op0_register();
+    let saved = matches!(
+        register,
+        Register::RBX | Register::RSI | Register::RDI | Register::R12 | Register::R13 | Register::R14 | Register::R15
+    );
+    let loaded = |from: usize, to: usize| {
+        rest.iter()
+            .rposition(|ins| {
+                (from..to).contains(&(ins.ip() as usize)) && ins.op0_register().full_register() == Register::RDX
+            })
+            .filter(|&at| rest[at].mnemonic() == Mnemonic::Mov && rest[at].memory_base() == register)
+    };
+    saved
+        && loaded(table, first).is_some()
+        && loaded(first, second).is_some_and(|last| {
+            rest[..last]
+                .iter()
+                .all(|ins| ins.op0_register().full_register() != register)
+        })
+}
+
+fn locate_stock_tab_identity(image: &Image, builder: usize) -> Result<[CallSite; 3], String> {
     let (start, end) = image
-        .function_bounds(collector)
+        .function_bounds(builder)
         .ok_or("Mana picker tab collector missing")?;
     let mut setters = Vec::new();
     for id in image.find(b"emoji-picker-tab") {
@@ -801,11 +835,18 @@ fn locate_stock_tab_identity(image: &Image, collector: usize) -> Result<[CallSit
             {
                 // Each use loads the ID from this table and immediately gives
                 // the string slice and the current node to a native setter.
-                let Some(setter) = image.calls_in(site, end).into_iter().next() else {
+                let mut calls = image.calls_in(site, end).into_iter();
+                let Some(setter) = calls.next() else {
                     continue;
                 };
                 if arguments::forwards(image, setter.1, 3).is_ok() {
                     setters.push(setter);
+                }
+                if let Some(next) = calls.next()
+                    && keeps_table(image, site, setter.0, next.0)
+                    && arguments::forwards(image, next.1, 3).is_ok()
+                {
+                    setters.push(next);
                 }
             }
         }
@@ -869,7 +910,7 @@ fn locates_mana_picker_attachments() {
     let (collector, label) = locate_stock_tabs(&image, sites.tabs).expect("Mana stock tab route");
     pins.address("mana_tab_collector", collector.0);
     pins.address("mana_tab_label", label.0);
-    let [id, interaction, click] = locate_stock_tab_identity(&image, collector.1).expect("Mana stock tab identity");
+    let [id, interaction, click] = locate_stock_tab_identity(&image, image.function_start(label.0).unwrap()).expect("Mana stock tab identity");
     pins.address("mana_tab_id", id.0);
     pins.address("mana_tab_interaction_id", interaction.0);
     pins.address("mana_tab_action", click.0);

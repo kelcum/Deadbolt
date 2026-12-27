@@ -252,6 +252,10 @@ fn locate_command(image: &Image) -> Result<usize, String> {
 fn locate_readers(image: &Image) -> Result<Vec<usize>, String> {
     let readers: Vec<usize> = functions_referencing(image, b"VOICE_ACTIVITYPUSH_TO_TALKautomatic_gain_control")
         .into_iter()
+        .filter(|&function| {
+            let code = code(image, function);
+            reads_push_to_talk(&code) && processing_offset(image, &code).is_some()
+        })
         .collect();
     match readers.len() {
         2 => Ok(readers),
