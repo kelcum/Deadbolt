@@ -1,4 +1,4 @@
-import { getProfileBadges } from "@api/Badges";
+import { getProfileBadges, type ProfileBadge } from "@api/Badges";
 import { definePluginSettings } from "@api/Settings";
 import { UserStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
@@ -22,7 +22,16 @@ const settings = definePluginSettings({
 
 const badgesOf = (userId: string) => getProfileBadges(userId).filter(badge => badge.infoLabel === "Deadbolt" && badge.iconSrc);
 
-const badgeImage = (src: string, size: number) => ({ type: "image" as const, src, size, animated: src.endsWith(".gif"), radius: 0 });
+const badgeName = (badge: ProfileBadge) => badge.name ?? badge.description ?? "Badge";
+
+const badgeImage = (badge: ProfileBadge, size: number) => ({
+    type: "image" as const,
+    src: badge.iconSrc!,
+    size,
+    animated: badge.iconSrc!.endsWith(".gif"),
+    radius: 0,
+    tooltip: badge.key,
+});
 
 let modal: Equicord.CustomModalHandle | undefined;
 
@@ -41,8 +50,8 @@ function openBadges(userId: string) {
                 gap: 8,
                 align: "center",
                 children: [
-                    badgeImage(badge.iconSrc!, 24),
-                    { type: "text", text: badge.name ?? badge.description ?? "Badge", flexGrow: 1 },
+                    badgeImage(badge, 24),
+                    { type: "text", text: badgeName(badge), flexGrow: 1 },
                 ],
             })),
         },
@@ -70,7 +79,7 @@ definePlugin({
             gap: 2,
             align: "center",
             children: [
-                ...shown.map(badge => badgeImage(badge.iconSrc!, badgeSize)),
+                ...shown.map(badge => badgeImage(badge, badgeSize)),
                 ...(rest ? [{ type: "button" as const, id: `badges-more-${message.id}`, label: `+${rest}`, size: "small" as const, variant: "secondary" as const, action: `badges:${message.author.id}` }] : []),
             ],
         };
