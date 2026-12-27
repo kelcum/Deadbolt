@@ -1234,6 +1234,13 @@ fn on_setting_change(key: &str) {
     }
 }
 
+fn add_splash(element: *mut [u64; 4], window: *const u8, app: *mut c_void) {
+    if !stock_overlay() {
+        let size_at = WINDOW_SIZE.load(Ordering::Relaxed);
+        crate::plugin_api::deadbolt_splash::cover(element, window, app, size_at, DRAWN_ROOT.get());
+    }
+}
+
 fn add_backdrop(element: *mut [u64; 4], window: *const u8, app: *mut c_void) {
     let at = WINDOW_SIZE.load(Ordering::Relaxed);
     if !gpui::is_ready() || window.is_null() || at == 0 || stock_overlay() {
@@ -1322,6 +1329,7 @@ extern "C-unwind" fn root_detour(out: *mut [u64; 4], view: usize, window: *const
     root_begin(view as *const u64);
     let result = original(out, view, window, app);
     add_backdrop(out, window, app);
+    add_splash(out, window, app);
     result
 }
 
@@ -1400,6 +1408,7 @@ core::arch::global_asm!(
 #[cfg(target_arch = "aarch64")]
 extern "C" fn root_rendered(element: *mut [u64; 4], window: *const u8, app: *mut c_void) {
     add_backdrop(element, window, app);
+    add_splash(element, window, app);
 }
 
 // A view keeps its render function next to its type name, so the pointer stored beside

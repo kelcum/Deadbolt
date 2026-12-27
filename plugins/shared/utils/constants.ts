@@ -1418,6 +1418,10 @@ export const DeadboltDevs = Object.freeze({
         name: "dxcoy",
         id: "720465317226086413",
     },
+    m0pu: {
+        name: "m0pu",
+        id: "770744865675149323",
+    },
     maws: {
         name: "maws",
         id: "1193711027456589864",
