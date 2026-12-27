@@ -464,6 +464,33 @@ fn download_to_downloads(args: &Value) -> Result<Value, String> {
     Ok(Value::Bool(true))
 }
 
+#[cfg(windows)]
+fn list_toolbox_actions() -> Value {
+    let mut actions = Vec::new();
+    for plugin in super::all().into_iter().filter(|plugin| plugin.enabled()) {
+        let rows = crate::bridge::toolbox_rows(plugin);
+        for label in plugin.toolbox_actions.iter().map(|action| action.label).chain(rows.iter().map(|row| row.0)) {
+            actions.push(serde_json::json!([plugin.name, label]));
+        }
+    }
+    Value::Array(actions)
+}
+
+#[cfg(windows)]
+fn run_toolbox_action(args: &Value) -> Result<Value, String> {
+    let (name, label) = (args[0].as_str(), args[1].as_str());
+    let plugin = super::all()
+        .into_iter()
+        .find(|plugin| Some(plugin.name) == name && plugin.enabled())
+        .ok_or("That plugin is not enabled")?;
+    if let Some(action) = plugin.toolbox_actions.iter().find(|action| Some(action.label) == label) {
+        (action.run)();
+    } else if let Some(row) = crate::bridge::toolbox_rows(plugin).iter().find(|row| Some(row.0) == label) {
+        crate::bridge::toolbox_click(plugin, row.0);
+    }
+    Ok(Value::Null)
+}
+
 fn show_item_in_folder(args: &Value) -> Result<Value, String> {
     let raw = args[0].as_str().ok_or("showItemInFolder expects a path string")?.trim();
     let path = std::path::PathBuf::from(raw);
@@ -680,6 +707,12 @@ pub(crate) fn list_time_zones(_: &Value) -> Result<Value, String> {
 }
 
 pub fn register_os() {
+    #[cfg(windows)]
+    register("vscodeWindowTitle", |_| Ok(super::vscode_title::title().map_or(Value::Null, Value::String)));
+    #[cfg(windows)]
+    register("listToolboxActions", |_| Ok(list_toolbox_actions()));
+    #[cfg(windows)]
+    register("runToolboxAction", run_toolbox_action);
     register("randomBytes", random_bytes);
     register("randomHex", random_hex);
     register("speak", speak);
@@ -724,6 +757,7 @@ try {
     register("spawnMpv", spawn_mpv);
     register("downloadToDownloads", download_to_downloads);
     register("downloadAttachments", super::download_all_attachments::download);
+    super::download_manager::register();
     register("showItemInFolder", show_item_in_folder);
     register("copyToClipboard", copy_to_clipboard);
     register("readClipboard", read_clipboard);
@@ -756,6 +790,18 @@ try {
     register("listTimeZones", list_time_zones);
     register("getSpotifyState", get_spotify_state);
     register("setContentWarnings", crate::plugin_api::content_warning::set);
+    register("setScreenCover", crate::plugin_api::screen_cover::set);
+    register("appLockStatus", crate::plugin_api::screen_cover::lock_status);
+    register("appLockCheck", crate::plugin_api::screen_cover::check_password);
+    register("appLockSet", crate::plugin_api::screen_cover::set_password);
+    register("storageInspect", super::local_files::inspect);
+    register("storageClear", super::local_files::clear);
+    register("rollbackStatus", super::local_files::status);
+    register("rollbackSave", super::local_files::save);
+    register("rollbackRestore", super::local_files::restore);
+    register("privateNotificationsReady", |_| {
+        Ok(Value::Bool(crate::plugin_api::notifications::desktop::private_ready()))
+    });
     register("setUserAvatars", crate::plugin_api::user_avatars::set);
     register("setLocalActivity", crate::plugin_api::local_activity::set);
     register("setDevBanner", set_dev_banner);

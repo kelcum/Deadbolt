@@ -11,12 +11,16 @@ mod client_import;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod devtools;
 mod download_all_attachments;
+mod download_manager;
+mod local_files;
 #[cfg(windows)]
 pub mod equicord_toolbox;
 pub mod natives;
 pub mod notrack;
 pub mod settings;
 pub(crate) mod user_plugins;
+#[cfg(windows)]
+mod vscode_title;
 
 use std::sync::RwLock;
 

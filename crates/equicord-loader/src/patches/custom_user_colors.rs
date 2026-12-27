@@ -20,6 +20,42 @@ static SET_COLOR: AtomicUsize = AtomicUsize::new(0);
 static COLORS: RwLock<BTreeMap<String, [f32; 4]>> = RwLock::new(BTreeMap::new());
 static EDIT_COLORS: RwLock<BTreeMap<String, EditUserColor>> = RwLock::new(BTreeMap::new());
 static IRC: RwLock<Option<IrcColors>> = RwLock::new(None);
+static CONTRAST: RwLock<Option<(f32, [f32; 3])>> = RwLock::new(None);
+
+fn luminance(rgb: [f32; 3]) -> f32 {
+    let [r, g, b] = rgb.map(|v| {
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn readable([h, s, l, a]: [f32; 4], min: f32, background: [f32; 3]) -> Option<[f32; 4]> {
+    let spread = s * l.min(1.0 - l);
+    let rgb = [0.0, 8.0, 4.0].map(|n: f32| {
+        let k = (n + h * 12.0) % 12.0;
+        l - spread * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
+    });
+    if contrast(rgb, background) >= min {
+        return None;
+    }
+    let target = if luminance(background) > 0.5 { 0.0 } else { 1.0 };
+    let mixed = (1..=20)
+        .map(|step| rgb.map(|v| ((v + (target - v) * step as f32 * 0.05) * 255.0).round() / 255.0))
+        .find(|&mixed| contrast(mixed, background) >= min)
+        .unwrap_or([target; 3]);
+    let [r, g, b] = mixed.map(|v| (v * 255.0).round() as u8);
+    let [h, s, l, _] = plugin_modal::hex_to_hsla(&format!("#{r:02x}{g:02x}{b:02x}"))?;
+    Some([h, s, l, a])
+}
 
 struct IrcColors {
     seed: String,
@@ -208,6 +244,11 @@ extern "C-unwind" fn set_color(node: usize, color: *const [f32; 4]) -> usize {
     // SAFETY: the verified setter copies one borrowed HSLA before returning the node.
     let original: extern "C-unwind" fn(usize, *const [f32; 4]) -> usize =
         unsafe { std::mem::transmute(SET_COLOR.load(Ordering::Acquire)) };
+    let custom = custom.or_else(|| {
+        let (min, background) = (*CONTRAST.read().unwrap_or_else(|err| err.into_inner()))?;
+        let color = (!color.is_null()).then(|| unsafe { *color })?;
+        readable(color, min, background)
+    });
     original(node, custom.as_ref().map_or(color, std::ptr::from_ref))
 }
 
@@ -222,6 +263,18 @@ pub fn install(image: &Image) -> String {
     }) {
         return format!("CustomUserColors: {err}");
     }
+    natives::register("setNameContrast", |args| {
+        let config = args[0].as_object().and_then(|config| {
+            let min = config.get("min")?.as_f64()?.clamp(1.0, 21.0) as f32;
+            let hex = config.get("background")?.as_str()?;
+            let value = u32::from_str_radix(hex.strip_prefix('#')?, 16).ok()?;
+            let [_, r, g, b] = value.to_be_bytes().map(|v| f32::from(v) / 255.0);
+            Some((min, [r, g, b]))
+        });
+        *CONTRAST.write().unwrap_or_else(|err| err.into_inner()) = config;
+        gpui::redraw_workspace();
+        Ok(serde_json::Value::Bool(true))
+    });
     natives::register("setIrcColors", |args| {
         let config = args[0].as_object().map(|config| {
             let percent = |key: &str, default| {
