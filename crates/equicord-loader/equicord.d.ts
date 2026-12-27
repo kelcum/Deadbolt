@@ -455,7 +455,6 @@ declare namespace Equicord {
         spoiler: boolean;
         description: string | null;
         mimeType: string | null;
-        /** Null for pasted images, which have no file. */
         path: string | null;
     }
 
@@ -749,7 +748,6 @@ declare namespace Equicord {
 
     type InputMode = "VOICE_ACTIVITY" | "PUSH_TO_TALK";
 
-    /** Parts this build could not find are left out. */
     interface VoiceSettings {
         inputMode?: InputMode;
         inputVolume?: number;
@@ -865,9 +863,7 @@ declare namespace Equicord {
         /** Opens a channel in Phoenix's window, at a message when one is given. Leave guildId out for DMs. */
         openChannel?(channelId: string, guildId?: string | null, messageId?: string | null): boolean;
         setNameContrast?(settings: { min: number; background: string; } | null): boolean;
-        /** Shows or hides the text chat in the call view of a voice or stage channel. Windows x64 only. */
         setVoiceChatOpen?(channelId: string, open: boolean): boolean;
-        /** Opens a text channel, thread or DM in the side pane beside the main chat, where Phoenix shows threads. Windows x64 only. */
         openSideChat?(channelId: string): boolean;
         /** Opens the Friends page in Phoenix's window. */
         openFriends?(): boolean;
@@ -924,7 +920,6 @@ declare namespace Equicord {
         } | null;
         setDevBanner?(text: string | null): boolean;
         setEmojiImages?(folder: string | null): boolean;
-        /** Marks these words in chat messages with Phoenix's own highlight, outside code, links and mentions. An empty list turns it off. Windows x64 only. */
         setHighlightWords?(settings: { words: string[]; wholeWords: boolean; caseSensitive: boolean; }): boolean;
         setTypingTweaks?(data: {
             showAvatars: boolean;
@@ -967,21 +962,14 @@ declare namespace Equicord {
          * gets `equicord:self-voice-state` with the same object when either changes. */
         selfVoiceState?(): { mute: boolean; deaf: boolean } | null;
         disableVoiceProcessing?(echo: boolean, noise: boolean, gain: boolean): boolean;
-        /** Changes the parts that are given and leaves the rest alone. noiseCancellation is Krisp. */
         setVoiceProcessing?(settings: Partial<Pick<VoiceSettings, "echoCancellation" | "noiseSuppression" | "noiseCancellation" | "automaticGainControl">>): boolean;
-        /** Asks for your voice settings, and the local volume and mute of up to 100 users. The answer is sent as
-         * `equicord:voice-settings` with { request, settings }, where request is the number returned here. Null when it can't. */
         requestVoiceSettings?(userIds?: readonly string[]): number | null;
         setInputMode?(mode: InputMode): boolean;
-        /** Volumes are 0 to 200 like in Phoenix's own sliders. The input volume stops at 100. */
         setInputVolume?(volume: number): boolean;
         setOutputVolume?(volume: number): boolean;
-        /** Takes an id from `requestVoiceSettings`, or "default". */
         setInputDevice?(id: string): boolean;
         setOutputDevice?(id: string): boolean;
-        /** Sets how loud someone is for you only, 0 to 200. */
         setUserVolume?(userId: string, volume: number): boolean;
-        /** Mutes someone for you only. */
         setUserMute?(userId: string, muted: boolean): boolean;
         /** Toggles self mute or self deafen the way Phoenix's keybinds do. False when it can't. */
         toggleSelfMute?(): boolean;
@@ -1928,14 +1916,10 @@ declare const equicord: {
         /** False when cancelled. */
         /** Stage an encoded image in this channel’s composer without sending it. */
         attachImage?(channelId: string, bytes: Uint8Array): Promise<boolean>;
-        /** The attachments waiting in the open channel's draft. Every call rejects when that channel is not open or the attachment is gone. */
         readonly draft: {
             list(channelId: string): Promise<Equicord.DraftUpload[]>;
-            /** Rejects past 32 MiB. */
             bytes(channelId: string, id: string): Promise<Uint8Array>;
-            /** Fields left out keep their value. */
             edit(channelId: string, id: string, changes: { filename?: string; description?: string | null; spoiler?: boolean; }): Promise<boolean>;
-            /** Moves it to that place in the list. */
             move(channelId: string, id: string, index: number): Promise<boolean>;
             remove(channelId: string, id: string): Promise<boolean>;
         };

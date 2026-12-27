@@ -427,14 +427,12 @@ fn locate_devices(image: &Image) -> Result<Devices, String> {
 }
 
 extern "C-unwind" fn run_task(task: *mut Task, client: Client) -> usize {
-    // SAFETY: `task` came from Box::into_raw in `with_client`, and the runner calls or drops it once.
     let task = unsafe { Box::from_raw(task) };
     task(client);
     0
 }
 
 extern "C-unwind" fn drop_task(task: *mut Task) {
-    // SAFETY: as in `run_task`, for an op the runner gives up before it ran.
     drop(unsafe { Box::from_raw(task) });
 }
 
@@ -460,7 +458,6 @@ fn with_client(task: impl FnOnce(Client) + Send + 'static) -> bool {
             return;
         }
         let task: Task = Box::new(task);
-        // SAFETY: `op` is the voice op entry, which takes the app, a static label and a boxed closure.
         unsafe {
             let op: extern "C-unwind" fn(*mut c_void, *const u8, usize, *mut Task, *const TaskTable) =
                 std::mem::transmute(voice.op);
@@ -474,7 +471,6 @@ fn with_client(task: impl FnOnce(Client) + Send + 'static) -> bool {
 }
 
 fn perceptual(users: &Users, amplitude: f32) -> f32 {
-    // SAFETY: a pure conversion from f32 to f32.
     let convert: extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(users.to_perceptual) };
     convert(amplitude)
 }
@@ -495,7 +491,6 @@ fn checked_amplitude(users: &Users, volume: f32) -> Option<f32> {
 
 fn store<T>(target: usize, client: Client, value: T, what: &str) {
     let mut out = [0u32; 256];
-    // SAFETY: `target` is one of the client's setting setters, which write their result to the first argument.
     unsafe {
         let set: extern "C-unwind" fn(*mut u32, Client, T) = std::mem::transmute(target);
         set(out.as_mut_ptr(), client, value);
@@ -507,7 +502,6 @@ fn store<T>(target: usize, client: Client, value: T, what: &str) {
 
 fn device(devices: &Devices, client: Client, kind: u8) -> Option<String> {
     let mut text = [0usize; 3];
-    // SAFETY: the getter writes a String, laid out as capacity, pointer and length, that is freed as it was made.
     unsafe {
         let get: extern "C-unwind" fn(*mut usize, Client, u8) = std::mem::transmute(devices.get);
         get(text.as_mut_ptr(), client, kind);
@@ -524,7 +518,6 @@ fn device(devices: &Devices, client: Client, kind: u8) -> Option<String> {
 
 fn snapshot(voice: &Voice, client: Client, users: &[u64]) -> Value {
     let mut found = Map::new();
-    // SAFETY: every target was located as a getter of the client, and the processing bytes sit in its state.
     unsafe {
         if let Some(own) = &voice.own {
             let mode: extern "C-unwind" fn(Client) -> u64 = std::mem::transmute(own.get_mode);
@@ -602,7 +595,6 @@ fn set_user_volume(args: &Value) -> Result<Value, String> {
         return Ok(Value::Bool(false));
     };
     Ok(Value::Bool(with_client(move |client| {
-        // SAFETY: the setter takes the client, no stream, the user id and the amplitude.
         let set: extern "C-unwind" fn(Client, u8, u64, f32) = unsafe { std::mem::transmute(users.set_volume) };
         set(client, 0, user, amplitude);
     })))
@@ -616,7 +608,6 @@ fn set_user_mute(args: &Value) -> Result<Value, String> {
         return Ok(Value::Bool(false));
     };
     Ok(Value::Bool(with_client(move |client| {
-        // SAFETY: the setter takes the client, the user id and the mute.
         let set: extern "C-unwind" fn(Client, u64, u8) = unsafe { std::mem::transmute(users.set_mute) };
         set(client, user, u8::from(muted));
     })))
@@ -632,7 +623,6 @@ fn set_input_mode(args: &Value) -> Result<Value, String> {
         return Ok(Value::Bool(false));
     };
     Ok(Value::Bool(with_client(move |client| {
-        // SAFETY: the getter takes the client and returns the mode as one word.
         let get: extern "C-unwind" fn(Client) -> u64 = unsafe { std::mem::transmute(own.get_mode) };
         let before = get(client);
         let after = if push_to_talk {
@@ -676,7 +666,6 @@ fn set_device(args: &Value, kind: u8) -> Result<Value, String> {
         return Ok(Value::Bool(false));
     };
     Ok(Value::Bool(with_client(move |client| {
-        // SAFETY: the setter copies the id and returns a task handle that its drop takes by address.
         unsafe {
             let set: extern "C-unwind" fn(Client, u8, *const u8, usize) -> usize = std::mem::transmute(devices.set);
             let drop_task: extern "C-unwind" fn(*mut usize) = std::mem::transmute(devices.drop_task);

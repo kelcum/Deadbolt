@@ -629,7 +629,6 @@ pub(crate) fn with_pane(app: *mut c_void, channel: u64, run: impl FnMut(*mut c_v
     if channel != extensions::live_context().channel_id || open_channel::update_entity().is_none() {
         return;
     }
-    // SAFETY: the same entity map lookup as for the editor, on the app thread.
     if unsafe { editor_state(fields, app as usize, view[0]) }.is_null() {
         return;
     }
@@ -681,7 +680,6 @@ pub(crate) fn attach_image(channel: u64, bytes: &[u8]) -> Result<(), String> {
         let (done, wait) = std::sync::mpsc::channel();
         if !notifications::run_on_app(move |app| {
             with_pane(app, channel, |pane, cx| {
-                // SAFETY: update leases the current pane and its Context for the call.
                 let added = unsafe { crate::patches::auto_zipper::add_generated(pane, cx, &filename) };
                 let _ = done.send(added);
             });

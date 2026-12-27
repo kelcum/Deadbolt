@@ -95,7 +95,6 @@ unsafe extern "C-unwind" fn clicked(upload: *const u64, _event: *const c_void, w
 }
 
 unsafe extern "C-unwind" fn cropped(upload: *const u64, _event: *const c_void, _window: *mut c_void, _app: *mut c_void) {
-    // SAFETY: the Rc's value is the upload id the button was built for.
     let upload = unsafe { upload.read() };
     if let Some(channel) = draft_uploads::croppable(upload) {
         crate::bridge::dispatch_event(

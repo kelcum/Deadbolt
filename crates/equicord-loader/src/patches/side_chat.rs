@@ -107,7 +107,6 @@ fn open(app: *mut c_void, channel: u64) {
         return;
     }
     super::open_channel::update_workspace(app, |workspace, cx| {
-        // SAFETY: locate checked that Phoenix's side pane hook takes the workspace, channel, window and context.
         let open: extern "C-unwind" fn(*mut c_void, u64, *mut c_void, *mut c_void) =
             unsafe { std::mem::transmute(OPEN.load(Ordering::Acquire)) };
         open(workspace, channel, window, cx);

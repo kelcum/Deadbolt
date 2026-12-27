@@ -45,9 +45,9 @@ pub mod gateway;
 pub mod gif_paste;
 #[cfg(any(test, target_os = "linux"))]
 pub mod global_shortcuts;
-#[cfg(windows)]
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod highlight_words;
+#[cfg(windows)]
 pub mod krisp;
 pub(crate) mod leyline;
 pub mod limitless_screenshare;

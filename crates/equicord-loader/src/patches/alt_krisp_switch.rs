@@ -157,7 +157,6 @@ fn set_voice_processing(app: *mut c_void, patch: [u8; 4]) {
     if app.is_null() || patch_fn == 0 {
         return;
     }
-    // SAFETY: as in `disable_voice_processing`.
     let f: extern "C-unwind" fn(*mut c_void, u32, u8, *const [u8; 4]) = unsafe { std::mem::transmute(patch_fn) };
     f(app, 0x0000_0101, 1, &patch);
 }

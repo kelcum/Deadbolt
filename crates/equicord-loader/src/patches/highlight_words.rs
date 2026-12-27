@@ -105,7 +105,6 @@ impl Words {
 }
 
 extern "C-unwind" fn find(out: *mut Ranges, _: *const c_void, text: *const u8, len: usize) -> *mut Ranges {
-    // SAFETY: Phoenix passes a piece of message text as a &str.
     let text = unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(text, len)) };
     let found = WORDS.read().unwrap_or_else(|e| e.into_inner()).find(text);
     let mut ranges = Ranges {
@@ -114,7 +113,6 @@ extern "C-unwind" fn find(out: *mut Ranges, _: *const c_void, text: *const u8, l
         len: 0,
     };
     if !found.is_empty() {
-        // SAFETY: mark only passes this finder once the host allocator is known, and the host frees the Vec with it.
         unsafe {
             let allocate: extern "C" fn(usize, usize) -> *mut (usize, usize) =
                 std::mem::transmute(artwork::allocator());
@@ -129,14 +127,12 @@ extern "C-unwind" fn find(out: *mut Ranges, _: *const c_void, text: *const u8, l
             }
         }
     }
-    // SAFETY: out is Phoenix's return slot for a Vec<Range<usize>>.
     unsafe { out.write(ranges) };
     out
 }
 
 extern "C-unwind" fn mark(markup: *mut c_void, searched: *const c_void) {
     if !searched.is_null() {
-        // SAFETY: set before the call is replaced.
         let original: extern "C-unwind" fn(*mut c_void, *const c_void) =
             unsafe { std::mem::transmute(SEARCHED.load(Ordering::Acquire)) };
         original(markup, searched);
@@ -144,7 +140,6 @@ extern "C-unwind" fn mark(markup: *mut c_void, searched: *const c_void) {
     if artwork::allocator() == 0 || WORDS.read().unwrap_or_else(|e| e.into_inner()).list.is_empty() {
         return;
     }
-    // SAFETY: locate found Phoenix's own marker, which takes the markup and a &dyn Fn(&str) -> Vec<Range<usize>>.
     let mark: extern "C-unwind" fn(*mut c_void, *const c_void, *const Finder) =
         unsafe { std::mem::transmute(MARK.load(Ordering::Acquire)) };
     mark(markup, std::ptr::dangling(), &FINDER);
@@ -282,7 +277,6 @@ fn hook(image: &Image) -> Result<(), String> {
     SEARCHED.store(searched, Ordering::Release);
     for site in &sites {
         replace_direct_call(image, site.call, searched, mark as *const () as usize, || Ok(()))?;
-        // SAFETY: the branch only skipped the call when there was nothing to mark, and `mark` takes a null set.
         if !unsafe { write_code(site.skip, &vec![0x90; site.len]) } {
             return Err("could not write the null check".to_owned());
         }
