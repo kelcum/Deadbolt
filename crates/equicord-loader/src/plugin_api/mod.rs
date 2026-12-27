@@ -38,3 +38,4 @@ pub mod typing_tweaks;
 pub mod user_area;
 pub(crate) mod user_avatars;
 pub mod user_settings;
+pub mod voice_settings;

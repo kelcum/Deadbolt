@@ -45,6 +45,8 @@ pub mod gif_paste;
 #[cfg(any(test, target_os = "linux"))]
 pub mod global_shortcuts;
 #[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod highlight_words;
 pub mod krisp;
 pub(crate) mod leyline;
 pub mod limitless_screenshare;
@@ -71,6 +73,8 @@ pub(crate) mod open_in_app;
 pub mod plain_folder_icon;
 pub mod relaunch;
 pub mod repatch;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod side_chat;
 pub mod streaming_codec_disabler;
 #[cfg(windows)]
 pub mod text_gamma;
@@ -80,4 +84,6 @@ pub mod unlimited_accounts;
 pub mod unlocked_avatar_zoom;
 pub mod upload_images;
 pub mod vc_double_click;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod voice_chat;
 pub mod volume_booster;
