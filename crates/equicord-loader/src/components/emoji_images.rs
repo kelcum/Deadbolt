@@ -1,6 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
+
+use image::RgbaImage;
 
 use serde_json::Value;
 
@@ -19,6 +22,81 @@ struct Source {
 
 static SOURCE: RwLock<Option<Arc<Source>>> = RwLock::new(None);
 static ASKED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static PICTURES: LazyLock<Mutex<Pictures>> = LazyLock::new(Mutex::default);
+
+const MOST_PICTURES: usize = 0x7ffe;
+
+struct Picture {
+    file: PathBuf,
+    pixels: Option<Arc<RgbaImage>>,
+}
+
+#[derive(Default)]
+struct Pictures {
+    known: HashMap<String, u16>,
+    all: Vec<Picture>,
+}
+
+impl Pictures {
+    fn add(&mut self, code: &str, file: PathBuf) {
+        if self.all.len() < MOST_PICTURES {
+            self.known.insert(bare(code), self.all.len() as u16);
+            self.all.push(Picture { file, pixels: None });
+        }
+    }
+}
+
+fn bare(code: &str) -> String {
+    let parts: Vec<_> = code
+        .split('-')
+        .filter(|&part| part != VARIATION)
+        .map(|part| part.trim_start_matches('0'))
+        .collect();
+    parts.join("-")
+}
+
+fn pictures() -> std::sync::MutexGuard<'static, Pictures> {
+    PICTURES.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+pub fn active() -> bool {
+    ACTIVE.load(Ordering::Acquire)
+}
+
+pub fn number(code: &str) -> Option<u16> {
+    let source = SOURCE.read().unwrap_or_else(|err| err.into_inner()).clone()?;
+    if let Some(&number) = pictures().known.get(&bare(code)) {
+        return Some(number);
+    }
+    let file = source.folder.join(format!("{code}.png"));
+    if ASKED
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .insert(file.clone())
+    {
+        let code = code.to_owned();
+        std::thread::spawn(move || download(&source, &file, &code));
+    }
+    None
+}
+
+pub fn pixels(number: u16) -> Option<Arc<RgbaImage>> {
+    let file = {
+        let pictures = pictures();
+        let picture = pictures.all.get(usize::from(number))?;
+        if let Some(pixels) = &picture.pixels {
+            return Some(pixels.clone());
+        }
+        picture.file.clone()
+    };
+    let bytes = std::fs::read(file).ok()?;
+    let pixels = Arc::new(image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).ok()?.into_rgba8());
+    if let Some(picture) = pictures().all.get_mut(usize::from(number)) {
+        picture.pixels = Some(pixels.clone());
+    }
+    Some(pixels)
+}
 
 fn remembered() -> PathBuf {
     home().join("cache").join("emoji").join("source.txt")
@@ -32,6 +110,19 @@ fn use_base(base: Option<String>) {
             .join(format!("{:016x}", fnv1a_64(FNV1A_64_OFFSET, base.as_bytes())));
         Arc::new(Source { base, folder })
     });
+    {
+        let mut pictures = pictures();
+        pictures.known.clear();
+        let files = source.iter().flat_map(|source| std::fs::read_dir(&source.folder)).flatten().flatten();
+        for file in files.map(|entry| entry.path()) {
+            if file.extension().is_some_and(|extension| extension == "png")
+                && let Some(code) = file.file_stem().and_then(|name| name.to_str())
+            {
+                pictures.add(code, file.clone());
+            }
+        }
+    }
+    ACTIVE.store(source.is_some(), Ordering::Release);
     *SOURCE.write().unwrap_or_else(|err| err.into_inner()) = source;
 }
 
@@ -92,8 +183,15 @@ fn download(source: &Source, file: &Path, code: &str) -> Option<Vec<u8>> {
     };
     let _ = std::fs::create_dir_all(&source.folder);
     let part = file.with_extension(format!("{:?}.part", std::thread::current().id()));
-    if std::fs::write(&part, &bytes).is_ok() {
-        let _ = std::fs::rename(&part, file);
+    if std::fs::write(&part, &bytes).is_ok()
+        && std::fs::rename(&part, file).is_ok()
+        && SOURCE
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .as_ref()
+            .is_some_and(|current| current.base == source.base)
+    {
+        pictures().add(code, file.to_owned());
     }
     Some(bytes)
 }
@@ -139,6 +237,13 @@ mod tests {
         assert!(names("1f3f3-fe0f-200d-1f308").contains(&"1f3f3-fe0f-200d-1f308".to_owned()));
         assert!(names("1f937-200d-2640-fe0f").contains(&"1f937-200d-2640-fe0f".to_owned()));
         assert!(names("1f468-200d-2764-200d-1f468").contains(&"1f468-200d-2764-fe0f-200d-1f468".to_owned()));
+    }
+
+    #[test]
+    fn finds_a_picture_however_its_name_is_written() {
+        assert_eq!(bare("2764-fe0f"), "2764");
+        assert_eq!(bare("0023-fe0f-20e3"), "23-20e3");
+        assert_eq!(bare("1f1f5-1f1f1"), "1f1f5-1f1f1");
     }
 
     #[test]
