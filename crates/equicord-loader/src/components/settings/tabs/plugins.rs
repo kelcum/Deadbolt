@@ -1670,7 +1670,7 @@ pub(crate) fn render_extension_node_at(
             let Some((src, size, radius)) = square_image(slot, node) else {
                 return g.div();
             };
-            let image = g.raster_image(src, size, radius);
+            let image = g.moving_image(src, size, radius);
             if let Some(tooltip) = node["tooltip"].as_str().filter(|s| !s.is_empty())
                 && let Some(place) = next()
             {

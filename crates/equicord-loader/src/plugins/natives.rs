@@ -753,6 +753,7 @@ try {
     register("setUserAvatars", crate::plugin_api::user_avatars::set);
     register("setLocalActivity", crate::plugin_api::local_activity::set);
     register("setDevBanner", set_dev_banner);
+    register("setEmojiImages", crate::components::emoji_images::set);
     register("setTypingTweaks", set_typing_tweaks);
     register("setMusicLyrics", set_music_lyrics);
     register("setExternalMusicState", set_external_music_state);

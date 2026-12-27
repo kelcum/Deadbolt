@@ -867,19 +867,8 @@ fn icon(g: &Gpui, user: u64, guild: &str, index: usize, badge: &ProfileBadge) ->
     let arg = badge_arg(user, guild, index);
     let round = badge.is_round();
     let image = match badge.text("iconSrc") {
-        Some(url)
-            if url
-                .split(['?', '#'])
-                .next()
-                .is_some_and(|path| path.to_ascii_lowercase().ends_with(".gif")) =>
-        {
-            use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
-            let key = fnv1a_64(fnv1a_64(FNV1A_64_OFFSET, arg.as_bytes()), url.as_bytes());
-            let (size, radius) = if round { (18.0, 9.0) } else { (20.0, 0.0) };
-            g.animated_cover_image(url, size, radius, key)
-        }
-        Some(url) if round => g.raster_image(url, 18.0, 9.0),
-        Some(url) => g.raster_image(url, 20.0, 0.0),
+        Some(url) if round => g.moving_image(url, 18.0, 9.0),
+        Some(url) => g.moving_image(url, 20.0, 0.0),
         None => g.div(),
     };
     let tooltip = badge.text("description").unwrap_or_default();

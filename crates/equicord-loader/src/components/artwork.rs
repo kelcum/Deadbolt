@@ -165,8 +165,9 @@ fn remap_color_sighted_asset(req: &[u8]) -> Option<&'static [u8]> {
 /// `sret` is writable for one `Loaded` and `allocate` is the host allocator the host frees it with.
 unsafe fn serve(req: &[u8], allocate: usize, sret: *mut Loaded) -> bool {
     let replacement = crate::api::styles::options::icon(req);
+    let emoji = super::emoji_images::replacement(req);
     let fetched;
-    let asset: &[u8] = if let Some(bytes) = &replacement {
+    let asset: &[u8] = if let Some(bytes) = replacement.as_deref().or(emoji.as_deref()) {
         bytes
     } else if !req.starts_with(b"equicord/") {
         return false;
@@ -357,6 +358,7 @@ pub fn remove(path: &str) {
 
 pub fn install(image: &Image) -> String {
     crate::api::styles::options::reload_icons();
+    super::emoji_images::restore();
     let loader = match gpui::asset_loader(image) {
         Ok(loader) => loader,
         Err(err) => return format!("artwork: asset loader not hooked: {err}"),

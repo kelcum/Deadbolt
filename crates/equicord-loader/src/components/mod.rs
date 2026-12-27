@@ -1,4 +1,5 @@
 pub mod artwork;
+pub mod emoji_images;
 pub mod expression_picker;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod gif_picker;

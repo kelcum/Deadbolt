@@ -275,7 +275,7 @@ fn dm_item(g: &Gpui, index: usize, decoration: &Decoration) -> Div {
             }
         }
         Some(Icon::Picture(url)) => {
-            let picture = g.raster_image(url, decoration.size, 0.0);
+            let picture = g.moving_image(url, decoration.size, 0.0);
             item = g.child(item, picture);
         }
         None => {}

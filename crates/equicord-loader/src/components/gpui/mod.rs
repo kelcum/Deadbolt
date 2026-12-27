@@ -147,6 +147,7 @@ use crate::utils::arguments;
 use crate::utils::arm64;
 use crate::utils::arm64::{Addressing, Ins};
 use crate::utils::flow::{self, Holder, Returns, Value};
+use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
 use crate::utils::image::{Image, Slots, Survivors, choose};
 pub use crate::utils::intern::PoolFull;
 use crate::utils::leaked_text;
@@ -383,6 +384,11 @@ static IMAGE_SKIP_LOGGED: OnceLock<()> = OnceLock::new();
 
 pub use modal::with_window;
 
+fn moves(asset: &str) -> Option<u64> {
+    let path = asset.split(['?', '#']).next()?.to_ascii_lowercase();
+    (path.ends_with(".gif") || path.ends_with(".webp")).then(|| fnv1a_64(FNV1A_64_OFFSET, asset.as_bytes()))
+}
+
 pub fn is_ready() -> bool {
     readiness().is_ok() && controls_ready()
 }
@@ -413,6 +419,7 @@ pub fn allocate(align: usize, size: usize) -> *mut u8 {
 }
 
 pub fn render_with_app<R>(app: *mut c_void, render: impl FnOnce() -> R) -> R {
+    super::settings::mark_ui_thread();
     struct Restore(usize);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -2565,6 +2572,10 @@ impl Gpui {
 
     pub fn raster_image(&self, asset: &str, size: f32, radius: f32) -> Div {
         self.raster(asset, [size; 2], radius, false, None)
+    }
+
+    pub fn moving_image(&self, asset: &str, size: f32, radius: f32) -> Div {
+        self.raster(asset, [size; 2], radius, false, moves(asset))
     }
 
     pub fn animated_cover_image(&self, asset: &str, size: f32, radius: f32, id: u64) -> Div {

@@ -109,6 +109,10 @@ fn write_section_table(table: &SectionTable, location: &str) {
     }
 }
 
+pub fn mark_ui_thread() {
+    let _ = UI_THREAD.set(std::thread::current().id());
+}
+
 pub fn on_ui_thread() -> bool {
     UI_THREAD.get().is_some_and(|&id| id == std::thread::current().id())
 }
@@ -482,7 +486,7 @@ extern "C-unwind" fn eq_section_render(
 }
 
 fn render_section(sret: *mut u8, view: *mut u8, window: *mut core::ffi::c_void, cx: *const *mut core::ffi::c_void) {
-    let _ = UI_THREAD.set(std::thread::current().id());
+    mark_ui_thread();
     let g = gpui::Gpui::new(IMAGE_BASE.load(Ordering::Relaxed));
     // SAFETY: the settings locator found the active-page field used by the detour.
     let page = unsafe { *view.add(PAGE_AT.load(Ordering::Relaxed)) };

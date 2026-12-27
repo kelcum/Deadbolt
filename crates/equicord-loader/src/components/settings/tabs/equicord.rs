@@ -468,7 +468,7 @@ fn badge_card(g: &Gpui, mine: &[badges::ProfileBadge]) -> Div {
         });
         let row = icons
             .iter()
-            .fold(row, |row, &(icon, _)| g.child(row, g.raster_image(icon, 28.0, 0.0)));
+            .fold(row, |row, &(icon, _)| g.child(row, g.moving_image(icon, 28.0, 0.0)));
         card = g.child(card, row);
     }
     g.child(
