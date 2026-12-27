@@ -845,44 +845,61 @@ static PROFILE_LIGHT: AtomicUsize = AtomicUsize::new(2);
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn theme_fields(image: &Image, body: usize) -> Option<(usize, usize)> {
-    use crate::utils::ops::{Operand, Target};
+    use crate::utils::{
+        flow::Returns,
+        ops::{Operand, Target},
+    };
     let roles = function_using(image, b"pb-roles-last-{}-{}").ok()?;
     let mut common = None::<BTreeSet<_>>;
     for start in [roles, body] {
         let (_, end) = image.function_bounds(start)?;
         let mut candidates = BTreeSet::new();
-        let mut modes = HashMap::new();
+        let mut functions = vec![(start, end, Returns::ThroughOutput, 1)];
         flow::walk_with_output::<()>(image, start, end, |insn, state| {
-            match insn.op {
-                Op::Compare {
-                    lhs,
-                    rhs: Operand::Imm(value @ (2 | 255)),
-                } => {
-                    if let Value::Loaded {
-                        from: flow::Holder::Argument(1),
-                        offset,
-                        size: 1,
-                    } = state.operand(lhs)
-                    {
-                        modes.entry(offset).or_insert_with(BTreeSet::new).insert(value);
-                    }
-                }
-                Op::Call(Target::Direct(target)) => {
-                    if let Value::Loaded {
-                        from: flow::Holder::Argument(1),
-                        offset,
-                        size: 4,
-                    } = state.argument(0)
-                        && modes.get(&(offset + 8)).is_some_and(|seen| seen.len() == 2)
-                        && offset > 0
-                    {
-                        candidates.insert((target, offset as usize, offset as usize + 8));
-                    }
-                }
-                _ => {}
+            if let Op::Call(Target::Direct(target)) = insn.op
+                && state.argument(0) == Value::Argument(1)
+                && let Some((_, end)) = image.function_bounds(target).filter(|&(from, _)| from == target)
+            {
+                functions.push((target, end, Returns::InRegister, 0));
             }
             ControlFlow::Continue(())
         });
+        for (start, end, returns, props) in functions {
+            let mut modes = HashMap::new();
+            flow::walk_funclets::<()>(image, returns, (start, end), &[], |insn, state| {
+                match insn.op {
+                    Op::Compare {
+                        lhs,
+                        rhs: Operand::Imm(value @ (2 | 255)),
+                    } => {
+                        if let Value::Loaded {
+                            from: flow::Holder::Argument(from),
+                            offset,
+                            size: 1,
+                        } = state.operand(lhs)
+                            && from == props
+                        {
+                            modes.entry(offset).or_insert_with(BTreeSet::new).insert(value);
+                        }
+                    }
+                    Op::Call(Target::Direct(target)) => {
+                        if let Value::Loaded {
+                            from: flow::Holder::Argument(from),
+                            offset,
+                            size: 4,
+                        } = state.argument(0)
+                            && from == props
+                            && modes.get(&(offset + 8)).is_some_and(|seen| seen.len() == 2)
+                            && offset > 0
+                        {
+                            candidates.insert((target, offset as usize, offset as usize + 8));
+                        }
+                    }
+                    _ => {}
+                }
+                ControlFlow::Continue(())
+            });
+        }
         if let Some(previous) = common.take() {
             candidates.retain(|field| previous.contains(field));
         }
