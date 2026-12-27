@@ -21935,6 +21935,47 @@ fn better_role_dot_follows_the_highest_colored_role_in_the_current_guild() {
 }
 
 #[test]
+fn member_count_counts_visible_voice_users_of_the_open_server() {
+    let mut rig = Rig::new();
+    let ready = json!({
+        "user": { "id": "100" },
+        "guilds": [
+            { "id": "8123", "owner_id": "9", "member_count": 100,
+                "roles": [{ "id": "8123", "permissions": "1024" }],
+                "channels": [
+                    { "id": "8456", "type": 0 }, { "id": "8020", "type": 2 },
+                    { "id": "8021", "type": 2, "permission_overwrites": [{ "id": "8123", "type": 0, "allow": "0", "deny": "1024" }] },
+                ],
+                "members": [{ "user": { "id": "100" }, "roles": [] }],
+                "voice_states": [
+                    { "user_id": "1", "channel_id": "8020" }, { "user_id": "2", "channel_id": "8020" },
+                    { "user_id": "3", "channel_id": "8021" },
+                ] },
+            { "id": "8124", "owner_id": "9", "channels": [{ "id": "8030", "type": 2 }],
+                "voice_states": [{ "user_id": "4", "channel_id": "8030" }] },
+        ],
+    });
+    crate::api::state::ingest("READY", &ready.to_string());
+    rig.builtin("MemberCount");
+    let label = || {
+        crate::plugin_api::extensions::visible_for_slot("member_list")
+            .into_iter()
+            .find(|item| item.id == "member-count-8123")
+            .unwrap()
+            .meta["tooltip"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    rig.after("equicord:channel-select", r#"{"guildId":"8123","channelId":"8456"}"#);
+    assert!(label().ends_with("2 in voice"), "{}", label());
+    let joined = r#"{"guild_id":"8123","user_id":"5","channel_id":"8020"}"#;
+    crate::api::state::ingest("VOICE_STATE_UPDATE", joined);
+    rig.after("VOICE_STATE_UPDATE", joined);
+    assert!(label().ends_with("3 in voice"), "{}", label());
+}
+
+#[test]
 fn member_count_follows_the_selected_channel_without_overwriting_guild_counts() {
     let mut rig = Rig::new();
     rig.builtin("MemberCount");

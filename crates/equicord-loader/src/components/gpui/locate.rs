@@ -2798,7 +2798,18 @@ pub fn switch_calls(image: &Image, basics: &Basics) -> Result<SwitchCalls, Strin
     if image.arm64 {
         return Err(missing.to_owned());
     }
-    let (labelled, trial) = (calls(b"conjure-settings-live-reload")?, calls(b"tier-trial-enabled")?);
+    let labelled = calls(b"conjure-settings-live-reload")?;
+    let trial = choose(
+        image
+            .find(b"tier-trial-enabled")
+            .into_iter()
+            .flat_map(|addr| image.lea_refs(addr))
+            .filter_map(|site| direct_calls(image, site, 0x300, false).ok())
+            .filter(|calls| calls.first() == labelled.first()),
+        Survivors::One,
+        Ok,
+    )
+    .named("tier trial switch")?;
     let change = labelled
         .iter()
         .position(|&call| callback_layout(image, call).is_ok())
@@ -2815,16 +2826,46 @@ pub fn switch_calls(image: &Image, basics: &Basics) -> Result<SwitchCalls, Strin
                     && jump.near_branch_target() == basics.push as u64)
         })
     };
-    let into = trial
-        .iter()
-        .position(|&call| {
-            direct_calls(image, call, 0x70, true).is_ok_and(|inner| {
-                matches!(inner[..], [into_any, push, _] if pushes(push) && labelled[change..].contains(&into_any))
-            })
+    let appends = |call: usize| {
+        direct_calls(image, call, 0x70, true).is_ok_and(|inner| {
+            matches!(inner[..], [into_any, push, _] if pushes(push) && labelled[change..].contains(&into_any))
         })
-        .filter(|&into| into > 1)
-        .ok_or(missing)?;
-    let on_change = trial[into - 1];
+    };
+    let (on_change, into_div) = match trial.iter().position(|&call| appends(call)).filter(|&into| into > 1) {
+        Some(into) => (trial[into - 1], trial[into]),
+        None => {
+            let on_change = trial
+                .iter()
+                .copied()
+                .find(|&call| callback_layout(image, call).is_ok())
+                .ok_or(missing)?;
+            let mut parents: Vec<_> = labelled[change..]
+                .iter()
+                .flat_map(|&call| image.callers(call))
+                .filter_map(|site| image.function_start(site))
+                .filter(|&start| appends(start))
+                .collect();
+            parents.sort_unstable();
+            parents.dedup();
+            let body = |start: usize| -> Result<Vec<_>, String> {
+                let (_, end) = image.function_bounds(start).ok_or(missing)?;
+                Ok(decode(image, start, end - start)?
+                    .into_iter()
+                    .filter(|ins| !(ins.mnemonic() == Mnemonic::Lea && ins.is_ip_rel_memory_operand()))
+                    .collect())
+            };
+            let [parent, copies @ ..] = parents.as_slice() else {
+                return Err(missing.to_owned());
+            };
+            let first = body(*parent)?;
+            for &copy in copies {
+                if body(copy)? != first {
+                    return Err("Image descriptions switch parents differ".to_owned());
+                }
+            }
+            (on_change, *parent)
+        }
+    };
     if trial[0] != labelled[0] || callback_layout(image, on_change)? != callback_layout(image, labelled[change])? {
         return Err("Image descriptions switch layout changed".to_owned());
     }
@@ -2832,7 +2873,7 @@ pub fn switch_calls(image: &Image, basics: &Basics) -> Result<SwitchCalls, Strin
         new: trial[0],
         setters: labelled[1..change].to_vec(),
         on_change,
-        into_div: trial[into],
+        into_div,
         in_parent: true,
     })
 }

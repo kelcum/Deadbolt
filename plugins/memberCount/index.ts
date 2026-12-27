@@ -69,15 +69,21 @@ function getCounts(guildId: string) {
         ? [...thread.members.values()].filter(Boolean).length
         : channelId ? channelCounts.get(guildId)?.get(channelId) : undefined;
     const online = scoped ?? live?.online ?? (typeof guild?.approximate_presence_count === "number" ? guild.approximate_presence_count : undefined);
-    const voice = settings.store.voiceActivity
-        ? ChannelStore.getChannels(guildId)
-            .filter(channel => channel.type === 2 || channel.type === 13)
-            .reduce((sum, channel) => {
-                const { length } = VoiceStateStore.getVoiceStatesForChannel(channel.id);
-                return length && PermissionStore.can(PermissionsBits.VIEW_CHANNEL, channel) ? sum + length : sum;
-            }, 0)
-        : 0;
+    const voice = settings.store.voiceActivity && guildId === resolveActiveGuildId() ? countVoice(guildId) : 0;
     return { total, online, voice };
+}
+
+function countVoice(guildId: string): number {
+    const occupied = new Map<string, number>();
+    for (const { guild_id, channel_id } of VoiceStateStore.getVoiceStates()) {
+        if (guild_id === guildId && channel_id) occupied.set(channel_id, (occupied.get(channel_id) ?? 0) + 1);
+    }
+    let sum = 0;
+    for (const [id, count] of occupied) {
+        const channel = ChannelStore.getChannel(id);
+        if ((channel?.type === 2 || channel?.type === 13) && PermissionStore.can(PermissionsBits.VIEW_CHANNEL, channel)) sum += count;
+    }
+    return sum;
 }
 
 function addThreadMembers(members: Map<string, boolean>, added: Record<string, any>[]) {
@@ -315,7 +321,7 @@ definePlugin({
             }
         },
         VOICE_STATE_UPDATE(data) {
-            if (typeof data?.guild_id === "string" && settings.store.voiceActivity) {
+            if (data?.guild_id && data.guild_id === resolveActiveGuildId() && settings.store.voiceActivity) {
                 refreshLabel(data.guild_id);
             }
         },
