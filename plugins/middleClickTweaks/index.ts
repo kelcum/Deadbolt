@@ -37,6 +37,7 @@ definePlugin({
     name: "MiddleClickTweaks",
     description: "Various middle click tweaks, such as with pasting and link opening.",
     tags: ["Utility"],
+    searchTerms: ["LimitMiddleClickPaste"],
     authors: [EquicordDevs.Etorix, EquicordDevs.korzi],
     settings,
 });

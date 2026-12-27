@@ -87,6 +87,7 @@ definePlugin({
     name: "ShowHiddenThings",
     description: "Shows timeouts, paused invites and cached member details.",
     authors: [Devs.Dolfies],
+    searchTerms: ["ShowTimeouts", "ShowInvitesPaused", "ShowModView", "DisableDiscoveryFilters"],
     isVencord: true,
     tags: ["Servers", "Utility"],
     settings,

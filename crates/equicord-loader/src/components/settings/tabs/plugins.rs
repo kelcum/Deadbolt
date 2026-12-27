@@ -2,9 +2,10 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::REPO_URL;
 use crate::api::SharedString;
@@ -56,7 +57,11 @@ const SHOW_FAVORITES: &str = "show-favorites";
 const SHOW_DEADBOLT: &str = "show-deadbolt";
 const SHOW_EQUICORD: &str = "show-equicord";
 const SHOW_VENCORD: &str = "show-vencord";
+const SHOW_NEW: &str = "show-new";
 const SHOW_USERPLUGINS: &str = "show-userplugins";
+const SEEN_FILE: &str = "existingPlugins.json";
+const NEW_FOR: u64 = 2 * 24 * 60 * 60;
+const RECHECK_NEW: u64 = 60 * 60;
 const FAVORITES_KEY: &str = "plugins.favorites";
 
 const DISABLE_ALL_ASK: Ask = Ask {
@@ -73,10 +78,15 @@ const RESET_MODAL_ASK: Ask = Ask {
     action: reset_modal_plugin,
 };
 
-const STATUSES: [Choice; 8] = [
+const STATUSES: [Choice; 9] = [
     Choice {
         label: "Show All",
         value: SHOW_ALL,
+        icon: None,
+    },
+    Choice {
+        label: "Show Favorites",
+        value: SHOW_FAVORITES,
         icon: None,
     },
     Choice {
@@ -87,11 +97,6 @@ const STATUSES: [Choice; 8] = [
     Choice {
         label: "Show Disabled",
         value: SHOW_DISABLED,
-        icon: None,
-    },
-    Choice {
-        label: "Show Favorites",
-        value: SHOW_FAVORITES,
         icon: None,
     },
     Choice {
@@ -107,6 +112,11 @@ const STATUSES: [Choice; 8] = [
     Choice {
         label: "Show Vencord",
         value: SHOW_VENCORD,
+        icon: None,
+    },
+    Choice {
+        label: "Show New",
+        value: SHOW_NEW,
         icon: None,
     },
     Choice {
@@ -304,13 +314,6 @@ fn disable_all_armed() {
     if ARMED_DISABLE.swap(true, Ordering::Relaxed) {
         disable_all();
     }
-}
-
-fn reset_filters() {
-    SEARCH.lock().unwrap_or_else(|err| err.into_inner()).clear();
-    *STATUS.lock().unwrap_or_else(|err| err.into_inner()) = SHOW_ALL;
-    TAGS.lock().unwrap_or_else(|err| err.into_inner()).clear();
-    super::super::reset_outer_scroll();
 }
 
 fn reset_modal_plugin() {
@@ -518,6 +521,11 @@ fn stat(g: &Gpui, label: &str, value: &str) -> Div {
 
 struct CardMeta {
     info_id: Option<&'static str>,
+    required_id: Option<&'static str>,
+    #[cfg(any(windows, target_os = "macos"))]
+    source_id: Option<&'static str>,
+    #[cfg(any(windows, target_os = "macos"))]
+    origin: &'static str,
     #[cfg(any(windows, target_os = "macos"))]
     source_badge: &'static str,
     has_settings: bool,
@@ -525,12 +533,67 @@ struct CardMeta {
     name_lower: String,
     acronym_lower: String,
     desc_lower: String,
+    terms_lower: Vec<String>,
 }
 
 static CARD_META_CACHE: RwLock<Option<HashMap<usize, &'static CardMeta>>> = RwLock::new(None);
 static TAG_CHOICES_CACHE: RwLock<(usize, &'static [Choice])> = RwLock::new((0, &[]));
 
-fn build_card_meta(plugin: &'static Plugin) -> &'static CardMeta {
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+fn origin(plugin: &Plugin) -> &'static str {
+    if plugin.modified {
+        "Modified Vencord Plugin"
+    } else if plugin.deadbolt || plugin.userplugin {
+        "Deadbolt Plugin"
+    } else if plugin.vencord {
+        "Vencord Plugin"
+    } else {
+        "Equicord Plugin"
+    }
+}
+
+fn new_names(names: &[&'static str], seen: &mut Map<String, Value>, now: u64) -> HashSet<&'static str> {
+    let new: HashSet<_> = names
+        .iter()
+        .copied()
+        .filter(|&name| {
+            seen.entry(name)
+                .or_insert(now.into())
+                .as_u64()
+                .is_some_and(|first| first.saturating_add(NEW_FOR) > now)
+        })
+        .collect();
+    if new.len() == names.len() { HashSet::new() } else { new }
+}
+
+fn new_plugins(plugins: &[&'static Plugin]) -> Arc<HashSet<&'static str>> {
+    type Cached = (usize, u64, Arc<HashSet<&'static str>>);
+    static NEW: Mutex<Option<Cached>> = Mutex::new(None);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let mut cached = NEW.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some((count, at, new)) = &*cached
+        && *count == plugins.len()
+        && now.saturating_sub(*at) < RECHECK_NEW
+    {
+        return new.clone();
+    }
+    let mut seen: Map<String, Value> = std::fs::read(crate::home().join("settings").join(SEEN_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let known = seen.len();
+    let names: Vec<_> = plugins.iter().map(|plugin| plugin.name).collect();
+    let new = Arc::new(new_names(&names, &mut seen, now));
+    if seen.len() != known
+        && let Err(err) = super::store(SEEN_FILE, &Value::Object(seen))
+    {
+        crate::log(&format!("plugins: {SEEN_FILE} could not be saved: {err}"));
+    }
+    *cached = Some((plugins.len(), now, new.clone()));
+    new
+}
+
+fn build_card_meta(plugin: &Plugin) -> &'static CardMeta {
     let acronym: String = plugin
         .name
         .chars()
@@ -538,19 +601,22 @@ fn build_card_meta(plugin: &'static Plugin) -> &'static CardMeta {
         .map(|c| c.to_ascii_lowercase())
         .collect();
     #[cfg(any(windows, target_os = "macos"))]
-    let source_badge = if plugin.userplugin {
-        artwork::USERPLUGIN_BADGE
-    } else if plugin.deadbolt {
-        artwork::DEADBOLT_BADGE
-    } else if plugin.modified {
-        artwork::MODIFIED_BADGE
-    } else if plugin.vencord {
-        artwork::VENCORD_BADGE
-    } else {
-        artwork::EQUICORD_BADGE
+    let source_badge = match origin(plugin) {
+        "Modified Vencord Plugin" => artwork::MODIFIED_BADGE,
+        "Deadbolt Plugin" => artwork::DEADBOLT_BADGE,
+        "Vencord Plugin" => artwork::VENCORD_BADGE,
+        _ => artwork::EQUICORD_BADGE,
     };
     Box::leak(Box::new(CardMeta {
         info_id: interned(&format!("{}-info", plugin.name)).ok(),
+        required_id: plugin
+            .required
+            .then(|| interned(&format!("{}-required", plugin.name)).ok())
+            .flatten(),
+        #[cfg(any(windows, target_os = "macos"))]
+        source_id: interned(&format!("{}-source", plugin.name)).ok(),
+        #[cfg(any(windows, target_os = "macos"))]
+        origin: origin(plugin),
         #[cfg(any(windows, target_os = "macos"))]
         source_badge,
         has_settings: plugin.settings.iter().any(|setting| !setting.hidden),
@@ -558,6 +624,7 @@ fn build_card_meta(plugin: &'static Plugin) -> &'static CardMeta {
         name_lower: plugin.name.to_lowercase(),
         acronym_lower: acronym,
         desc_lower: plugin.description.to_lowercase(),
+        terms_lower: plugin.search_terms.iter().map(|term| term.to_lowercase()).collect(),
     }))
 }
 
@@ -627,23 +694,51 @@ fn tile(g: &Gpui, sections: &[(&str, String)]) -> Div {
         }
         content = g.child(content, stat(g, label, value));
     }
-    g.child(g.card(0.0, 14.0, SURFACE, true), content)
+    let card = g.style(g.card(0.0, 12.0, SURFACE, true), |style| {
+        style.px::<4>(style.layout.corner_radii, 8.0);
+    });
+    g.child(card, content)
 }
 
-const CARD_HEIGHT: f32 = 112.0;
-const ROW_GAP: f32 = 12.0;
+const CARD_HEIGHT: f32 = 92.0;
+const ROW_GAP: f32 = 16.0;
 const ROW_STRIDE: f32 = CARD_HEIGHT + ROW_GAP;
 
 // Generous overscan (8 rows = 864px above and below the viewport) prevents any pop-in
 // during fast macOS trackpad flicks while keeping mounted cards ~10x lower than 364.
 const OVERSCAN_ROWS: usize = 8;
-const PLUGINS_HEADER_ESTIMATE: f32 = 440.0;
+const PLUGINS_HEADER_ESTIMATE: f32 = 444.0;
 const VIRTUALIZE_THRESHOLD_ROWS: usize = 24;
 const ICON_COLUMNS: usize = 9;
 const ICON_ROW_STRIDE: f32 = 84.0;
 pub(super) const SWITCH_LEFT_PADDING: f32 = 13.0;
 
-fn card_fast(g: &Gpui, plugin: &'static Plugin, meta: &'static CardMeta, enabled: bool) -> Div {
+fn new_badge(g: &Gpui) -> Div {
+    let badge = g.style(g.flex(g.div()), |style| {
+        style.px::<1>(style.layout.size, 35.0);
+        style.px::<1>(style.layout.size + 8, 24.0);
+        style.px::<4>(style.layout.corner_radii, 12.0);
+        style.put(style.layout.align_items, CENTER);
+        style.put(style.layout.justify_content, CENTER);
+        style.put(style.layout.white_space, 1u8);
+        style.flex_shrink(0.0);
+        style.background(crate::components::plugin_modal::RED);
+    });
+    g.child(badge, g.text("NEW", 11.0, 700.0, TEXT))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn source_icon(g: &Gpui, meta: &CardMeta) -> Div {
+    let icon = g.style(g.image(meta.source_badge, 22.0), |style| {
+        style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING - 6.0);
+    });
+    match meta.source_id {
+        Some(id) => g.child(icon, g.cover_button(id, meta.origin, 0, |_| {})),
+        None => icon,
+    }
+}
+
+fn card_fast(g: &Gpui, plugin: &'static Plugin, meta: &'static CardMeta, enabled: bool, is_new: bool) -> Div {
     // The Mana button only catches the click; the bare icon is drawn over it.
     let icon = g.hover_icon(
         if meta.has_settings {
@@ -670,18 +765,24 @@ fn card_fast(g: &Gpui, plugin: &'static Plugin, meta: &'static CardMeta, enabled
     let icon = g.style(icon, |style| {
         style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING);
     });
-    #[cfg(any(windows, target_os = "macos"))]
-    let source_icon = g.style(g.image(meta.source_badge, 20.0), |style| {
-        style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING - 6.0);
-    });
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let source_icon = g.div();
-    let controls = g.style(row(g, 8.0, START), |style| {
+    let mut controls = g.style(row(g, 8.0, START), |style| {
         style.flex_shrink(0.0);
     });
-    let controls = g.child(g.child(controls, source_icon), icon);
-    let change: fn(&'static str, bool) = if plugin.required { |_, _| {} } else { set };
-    let controls = g.child(controls, g.switch_row(plugin.name, "", "", enabled, change));
+    if is_new {
+        controls = g.child(controls, new_badge(g));
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        controls = g.child(controls, source_icon(g, meta));
+    }
+    let mut toggle = g.switch_with(plugin.name, "", "", enabled, plugin.required, set);
+    if let Some(id) = meta.required_id {
+        toggle = g.child(
+            toggle,
+            g.cover_button(id, "This plugin is required for Equicord to function.", 0, |_| {}),
+        );
+    }
+    let controls = g.child(g.child(controls, icon), toggle);
     card_content(g, plugin, controls, CARD_HEIGHT, true)
 }
 
@@ -707,13 +808,14 @@ fn card_content(g: &Gpui, plugin: &Plugin, controls: Div, height: f32, fixed: bo
     let header = g.child(g.child(header, title), controls);
     let note = g.style(g.text(plugin.description, 13.0, 0.0, MUTED), |style| {
         style.px::<1>(style.layout.line_height, 16.25);
-        style.px::<1>(style.layout.min_size + 8, 40.0);
+        style.px::<1>(style.layout.min_size + 8, 34.0);
         style.put(style.layout.overflow, [2u8; 2]);
         style.put(style.layout.line_clamp, [1u64, 2]);
         style.put(style.layout.text_overflow, 0u64);
         style.put(style.layout.text_overflow + 8, SharedString::new("\u{2026}"));
     });
-    let card = g.style(g.card(6.0, 12.0, SURFACE, true), |style| {
+    let card = g.style(g.card(8.0, 12.0, SURFACE, true), |style| {
+        style.px::<4>(style.layout.corner_radii, 8.0);
         if fixed {
             style.px::<1>(style.layout.size + 8, height);
             style.put(style.layout.overflow, [2u8; 2]);
@@ -738,27 +840,12 @@ pub(crate) fn new_plugin_card(g: &Gpui, name: &str, is_new: bool) -> Div {
     };
     let mut controls = g.style(row(g, 8.0, START), |style| style.flex_shrink(0.0));
     if is_new {
-        let badge = g.style(g.flex(g.div()), |style| {
-            style.px::<1>(style.layout.size, 35.0);
-            style.px::<1>(style.layout.size + 8, 24.0);
-            style.px::<4>(style.layout.corner_radii, 12.0);
-            style.put(style.layout.align_items, CENTER);
-            style.put(style.layout.justify_content, CENTER);
-            style.put(style.layout.white_space, 1u8);
-            style.flex_shrink(0.0);
-            style.background(crate::components::plugin_modal::RED);
-        });
-        let label = g.text("NEW", 11.0, 700.0, TEXT);
-        controls = g.child(controls, g.child(badge, label));
+        controls = g.child(controls, new_badge(g));
     }
 
     #[cfg(any(windows, target_os = "macos"))]
     {
-        let badge = card_meta_batch(&[plugin])[0].source_badge;
-        let source_icon = g.style(g.image(badge, 20.0), |style| {
-            style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING - 6.0);
-        });
-        controls = g.child(controls, source_icon);
+        controls = g.child(controls, source_icon(g, card_meta_batch(&[plugin])[0]));
     }
     let icon = g.style(g.hover_icon("icons/Settings.svg", 20.0, ICON, TEXT), |style| {
         style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING);
@@ -794,11 +881,11 @@ fn spacer(g: &Gpui, height: f32) -> Div {
     })
 }
 
-fn grid_row(g: &Gpui, left: Div, right: Div) -> Div {
+fn grid_row(g: &Gpui, left: Div, right: Div, gap: f32) -> Div {
     let inner = halves(g, left, right);
     let wrap = g.style(g.div(), |style| {
-        style.px::<1>(style.layout.size + 8, ROW_STRIDE);
-        style.px::<1>(style.layout.padding + 16, ROW_GAP);
+        style.px::<1>(style.layout.size + 8, CARD_HEIGHT + gap);
+        style.px::<1>(style.layout.padding + 16, gap);
         style.flex_shrink(0.0);
     });
     g.child(wrap, inner)
@@ -839,13 +926,13 @@ pub(crate) fn plugin_cards_grid(g: &Gpui, plugins: &[&'static Plugin], header_of
     }
     for row_idx in start_row..end_row {
         let li = row_idx * 2;
-        let left = card_fast(g, plugins[li], metas[li], enabled_flags[li]);
+        let left = card_fast(g, plugins[li], metas[li], enabled_flags[li], false);
         let right = if li + 1 < plugins.len() {
-            card_fast(g, plugins[li + 1], metas[li + 1], enabled_flags[li + 1])
+            card_fast(g, plugins[li + 1], metas[li + 1], enabled_flags[li + 1], false)
         } else {
             g.div()
         };
-        list = g.child(list, grid_row(g, left, right));
+        list = g.child(list, grid_row(g, left, right, ROW_GAP));
     }
     if end_row < total_rows {
         list = g.child(list, spacer(g, (total_rows - end_row) as f32 * ROW_STRIDE));
@@ -862,36 +949,8 @@ pub(crate) fn plugin_cards_column(g: &Gpui, plugins: &[&'static Plugin]) -> Div 
             let enabled = settings_model::with_read(|store| {
                 plugins::resolve_enabled(plugin.required, plugin.enabled_by_default, store.get(&meta.enabled_key))
             });
-            g.child(list, card_fast(g, plugin, meta, enabled))
+            g.child(list, card_fast(g, plugin, meta, enabled, false))
         })
-}
-
-#[cfg(test)]
-fn shown(plugin: &Plugin, enabled: bool, search: &str, status: &str, tags: &[&str]) -> bool {
-    let state = match status {
-        SHOW_ENABLED => enabled,
-        SHOW_DISABLED => !enabled,
-        SHOW_FAVORITES => is_favorite(plugin.name),
-        SHOW_DEADBOLT => plugin.deadbolt,
-        SHOW_EQUICORD => !plugin.deadbolt && !plugin.vencord && !plugin.userplugin,
-        SHOW_VENCORD => plugin.vencord && !plugin.deadbolt,
-        SHOW_USERPLUGINS => plugin.userplugin,
-        _ => true,
-    };
-    if !state || tags.iter().any(|tag| !plugin.tags.contains(tag)) {
-        return false;
-    }
-    if search.is_empty() {
-        return true;
-    }
-    let search = search.to_lowercase();
-    let acronym: String = plugin.name.chars().filter(char::is_ascii_uppercase).collect();
-    plugin
-        .name
-        .to_lowercase()
-        .contains(&search.split_whitespace().collect::<String>())
-        || acronym.to_lowercase().contains(&search)
-        || plugin.description.to_lowercase().contains(&search)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -904,14 +963,16 @@ fn shown_fast(
     status: &str,
     tags: &[&str],
     favs: &HashSet<String>,
+    new: &HashSet<&str>,
 ) -> bool {
     let state = match status {
         SHOW_ENABLED => enabled,
         SHOW_DISABLED => !enabled,
         SHOW_FAVORITES => favs.contains(plugin.name),
-        SHOW_DEADBOLT => plugin.deadbolt,
+        SHOW_DEADBOLT => plugin.deadbolt && !plugin.userplugin,
         SHOW_EQUICORD => !plugin.deadbolt && !plugin.vencord && !plugin.userplugin,
-        SHOW_VENCORD => plugin.vencord && !plugin.deadbolt,
+        SHOW_VENCORD => plugin.vencord && !plugin.userplugin,
+        SHOW_NEW => new.contains(plugin.name),
         SHOW_USERPLUGINS => plugin.userplugin,
         _ => true,
     };
@@ -922,6 +983,7 @@ fn shown_fast(
         || meta.name_lower.contains(search_nospace)
         || meta.acronym_lower.contains(search_lower)
         || meta.desc_lower.contains(search_lower)
+        || meta.terms_lower.iter().any(|term| term.contains(search_lower))
 }
 
 struct RenderSnapshot {
@@ -929,6 +991,7 @@ struct RenderSnapshot {
     metas: Vec<&'static CardMeta>,
     enabled: Vec<bool>,
     favs: HashSet<String>,
+    new: Arc<HashSet<&'static str>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -942,7 +1005,6 @@ fn grid(
     search_nospace: &str,
     status: &str,
     tags: &[&str],
-    filtered: bool,
 ) -> Div {
     let mut visible: Vec<usize> = (0..snap.plugins.len())
         .filter(|&i| {
@@ -956,18 +1018,17 @@ fn grid(
                     status,
                     tags,
                     &snap.favs,
+                    &snap.new,
                 )
         })
         .collect();
     if !snap.favs.is_empty() {
         visible.sort_by_key(|&i| !snap.favs.contains(snap.plugins[i].name));
     }
-    let heading = if filtered {
-        format!("{title} ({})", visible.len())
-    } else {
-        title.to_owned()
-    };
-    page = g.child(page, g.text(&heading, 16.0, 600.0, TEXT));
+    let heading = g.style(g.text(title, 16.0, 600.0, TEXT), |style| {
+        style.px::<1>(style.layout.padding, 4.0);
+    });
+    page = g.child(page, heading);
     if visible.is_empty() {
         return g.child(page, g.text("No plugins meet the search criteria.", 14.0, 0.0, MUTED));
     }
@@ -994,22 +1055,27 @@ fn grid(
     }
     for row_idx in start_row..end_row {
         let li = visible[row_idx * 2];
-        let left = card_fast(g, snap.plugins[li], snap.metas[li], snap.enabled[li]);
-        let right = visible.get(row_idx * 2 + 1).map_or_else(
-            || g.div(),
-            |&i| card_fast(g, snap.plugins[i], snap.metas[i], snap.enabled[i]),
-        );
-        list = g.child(list, grid_row(g, left, right));
+        let card = |i: usize| {
+            let plugin = snap.plugins[i];
+            card_fast(g, plugin, snap.metas[i], snap.enabled[i], snap.new.contains(plugin.name))
+        };
+        let right = visible.get(row_idx * 2 + 1).map_or_else(|| g.div(), |&i| card(i));
+        let gap = if row_idx + 1 < total_rows { ROW_GAP } else { 0.0 };
+        list = g.child(list, grid_row(g, card(li), right, gap));
     }
     if end_row < total_rows {
-        list = g.child(list, spacer(g, (total_rows - end_row) as f32 * ROW_STRIDE));
+        list = g.child(list, spacer(g, (total_rows - end_row) as f32 * ROW_STRIDE - ROW_GAP));
     }
     g.child(page, list)
 }
 
 fn management(g: &Gpui, enabled: usize) -> Div {
-    let card = g.card(4.0, 16.0, SURFACE, true);
-    if RESTART.load(Ordering::Relaxed) {
+    let restart = RESTART.load(Ordering::Relaxed);
+    let color = if restart { [0.11, 0.9, 0.55, 0.12] } else { SURFACE };
+    let card = g.style(g.card(4.0, 16.0, color, true), |style| {
+        style.px::<4>(style.layout.corner_radii, 8.0);
+    });
+    if restart {
         let card = g.child(card, g.text("Restart required!", 16.0, 600.0, TEXT));
         let card = g.child(
             card,
@@ -2848,21 +2914,10 @@ pub fn render(g: &Gpui) -> Div {
     let search = SEARCH.lock().unwrap_or_else(|err| err.into_inner()).clone();
     let status = *STATUS.lock().unwrap_or_else(|err| err.into_inner());
     let picked = TAGS.lock().unwrap_or_else(|err| err.into_inner()).clone();
-    let filtered = !search.is_empty() || status != SHOW_ALL || !picked.is_empty();
-    let mut filter_header = g.child(row(g, 8.0, SPACE_BETWEEN), g.text("Filters", 16.0, 600.0, TEXT));
-    if filtered {
-        filter_header = g.button_with(
-            filter_header,
-            "Reset Filters",
-            SECONDARY,
-            SMALL,
-            false,
-            None,
-            false,
-            reset_filters,
-        );
-    }
-    let mut filters = g.child(g.stack(8.0), filter_header);
+    let filters = g.style(g.stack(8.0), |style| {
+        style.px::<1>(style.layout.padding, 4.0);
+    });
+    let mut filters = g.child(filters, g.text("Filters", 16.0, 600.0, TEXT));
     if let Some(input) = g.text_input(
         || g.div(),
         "plugin-search",
@@ -2875,7 +2930,7 @@ pub fn render(g: &Gpui) -> Div {
     ) {
         filters = g.child(filters, input);
     }
-    let statuses = &STATUSES[..if user > 0 { 8 } else { 7 }];
+    let statuses = &STATUSES[..if user > 0 { 9 } else { 8 }];
     let tags = cached_tags(&plugins);
     let controls = halves(
         g,
@@ -2906,6 +2961,7 @@ pub fn render(g: &Gpui) -> Div {
         search_lower.split_whitespace().collect()
     };
     let snap = RenderSnapshot {
+        new: new_plugins(&plugins),
         plugins,
         metas,
         enabled: enabled_flags,
@@ -2921,9 +2977,11 @@ pub fn render(g: &Gpui) -> Div {
         &search_nospace,
         status,
         &picked,
-        filtered,
     );
-    let page = g.child(page, g.divider());
+    let divider = g.style(g.div(), |style| {
+        style.px::<1>(style.layout.padding, 4.0);
+    });
+    let page = g.child(page, g.child(divider, g.divider()));
     g.center(grid(
         g,
         page,
@@ -2934,7 +2992,6 @@ pub fn render(g: &Gpui) -> Div {
         &search_nospace,
         status,
         &picked,
-        filtered,
     ))
 }
 
@@ -3128,12 +3185,108 @@ mod tests {
         name: "BetterFolders",
         description: "Shows server folders in a sidebar",
         tags: &["Servers", "Organisation"],
+        search_terms: &["GuildDrawer"],
         ..Plugin::DEFAULT
     };
 
+    fn shown(plugin: &Plugin, enabled: bool, search: &str, status: &str, tags: &[&str]) -> bool {
+        let search = search.to_lowercase();
+        shown_fast(
+            plugin,
+            build_card_meta(plugin),
+            enabled,
+            &search,
+            &search.split_whitespace().collect::<String>(),
+            status,
+            tags,
+            &HashSet::from(["Pinned".to_owned()]),
+            &HashSet::from(["Fresh"]),
+        )
+    }
+
+    #[test]
+    fn every_origin_has_its_own_filter_and_tooltip() {
+        let deadbolt = Plugin {
+            deadbolt: true,
+            ..PLUGIN
+        };
+        let vencord = Plugin {
+            vencord: true,
+            ..PLUGIN
+        };
+        let modified = Plugin {
+            vencord: true,
+            modified: true,
+            ..PLUGIN
+        };
+        let user = Plugin {
+            userplugin: true,
+            ..deadbolt
+        };
+        for (plugin, tooltip, filter) in [
+            (&PLUGIN, "Equicord Plugin", SHOW_EQUICORD),
+            (&deadbolt, "Deadbolt Plugin", SHOW_DEADBOLT),
+            (&vencord, "Vencord Plugin", SHOW_VENCORD),
+            (&modified, "Modified Vencord Plugin", SHOW_VENCORD),
+            (&user, "Deadbolt Plugin", SHOW_USERPLUGINS),
+        ] {
+            assert_eq!(origin(plugin), tooltip);
+            for status in [SHOW_DEADBOLT, SHOW_EQUICORD, SHOW_VENCORD, SHOW_USERPLUGINS] {
+                assert_eq!(shown(plugin, true, "", status, &[]), status == filter, "{tooltip} {status}");
+            }
+        }
+    }
+
+    #[test]
+    fn favorites_and_new_follow_their_lists() {
+        for (name, status) in [("Pinned", SHOW_FAVORITES), ("Fresh", SHOW_NEW)] {
+            assert!(shown(&Plugin { name, ..PLUGIN }, false, "", status, &[]));
+            assert!(!shown(&PLUGIN, true, "", status, &[]));
+        }
+    }
+
+    #[test]
+    fn a_plugin_is_new_for_two_days_but_never_on_the_first_run() {
+        const DAY: u64 = 24 * 60 * 60;
+        let mut seen = Map::new();
+        assert!(new_names(&["A", "B"], &mut seen, 100 * DAY).is_empty());
+        assert!(new_names(&["A", "B"], &mut seen, 101 * DAY).is_empty());
+        let restarted = |seen: &Map<String, Value>| -> Map<String, Value> {
+            serde_json::from_str(&Value::Object(seen.clone()).to_string()).unwrap()
+        };
+        seen = restarted(&seen);
+        assert_eq!(new_names(&["A", "B", "C"], &mut seen, 110 * DAY), HashSet::from(["C"]));
+        seen = restarted(&seen);
+        assert_eq!(
+            new_names(&["A", "B", "C"], &mut seen, 112 * DAY - 1),
+            HashSet::from(["C"])
+        );
+        assert!(new_names(&["A", "B", "C"], &mut seen, 112 * DAY).is_empty());
+        assert!(new_names(&["A"], &mut seen, 113 * DAY).is_empty());
+        assert!(new_names(&["A", "B", "C"], &mut seen, 114 * DAY).is_empty());
+    }
+
+    #[test]
+    fn the_filters_keep_the_original_order() {
+        assert_eq!(
+            STATUSES.map(|choice| choice.label),
+            [
+                "Show All",
+                "Show Favorites",
+                "Show Enabled",
+                "Show Disabled",
+                "Show Deadbolt",
+                "Show Equicord",
+                "Show Vencord",
+                "Show New",
+                "Show UserPlugins",
+            ]
+        );
+    }
+
     #[test]
     fn search_matches_name_acronym_and_description() {
-        for search in ["", "better", "Better Folders", "bf", "SIDEBAR", "server folders"] {
+        for search in ["", "better", "Better Folders", "bf", "SIDEBAR", "server folders", "guilddrawer"] {
             assert!(shown(&PLUGIN, true, search, SHOW_ALL, &[]), "{search}");
         }
         for search in ["bfx", "folders better", "Servers"] {
@@ -3152,13 +3305,6 @@ mod tests {
         assert!(shown(&PLUGIN, false, "", SHOW_DISABLED, &[]));
         assert!(!shown(&PLUGIN, true, "", SHOW_DISABLED, &[]));
         assert!(!shown(&PLUGIN, true, "", SHOW_USERPLUGINS, &[]));
-        let ours = Plugin { deadbolt: true, ..Plugin::DEFAULT };
-        let upstream = Plugin { vencord: true, ..Plugin::DEFAULT };
-        for (plugin, status) in [(&ours, SHOW_DEADBOLT), (&PLUGIN, SHOW_EQUICORD), (&upstream, SHOW_VENCORD)] {
-            for other in [SHOW_DEADBOLT, SHOW_EQUICORD, SHOW_VENCORD] {
-                assert_eq!(shown(plugin, false, "", other, &[]), other == status);
-            }
-        }
         assert!(shown(&user, false, "", SHOW_USERPLUGINS, &[]));
         assert!(shown(&PLUGIN, true, "", SHOW_ALL, &["Servers"]));
         assert!(shown(&PLUGIN, true, "", SHOW_ALL, &["Servers", "Organisation"]));

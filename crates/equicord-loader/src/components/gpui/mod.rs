@@ -389,6 +389,10 @@ fn moves(asset: &str) -> Option<u64> {
     (path.ends_with(".gif") || path.ends_with(".webp")).then(|| fnv1a_64(FNV1A_64_OFFSET, asset.as_bytes()))
 }
 
+pub(crate) fn can_defer() -> bool {
+    OVERLAY.get().is_some() && HOVER.get().is_some()
+}
+
 pub fn is_ready() -> bool {
     readiness().is_ok() && controls_ready()
 }

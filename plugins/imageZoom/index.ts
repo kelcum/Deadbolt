@@ -262,6 +262,7 @@ definePlugin({
     name: "ImageZoom",
     description: "Inspect images and GIF frames with a movable magnifying lens.",
     tags: ["Media", "Utility"],
+    searchTerms: ["ImageUtilities"],
     authors: [Devs.Aria],
     isVencord: true,
     settings,

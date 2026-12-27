@@ -527,6 +527,7 @@ definePlugin({
     name: "GifProviderSwitcher",
     description: "Allows you to use Tenor or Giphy GIF search instead of Klipy",
     tags: ["Media", "Chat", "Emotes"],
+    searchTerms: ["TenorGifSearch"],
     authors: [Devs.Lunascape, Devs.Ven],
     isVencord: true,
     settings,

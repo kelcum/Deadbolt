@@ -177,6 +177,7 @@ definePlugin({
     name: "ValidUser",
     description: "Resolves unknown mentions from cache or by hovering over the mention icon.",
     authors: [Devs.Ven, Devs.Dolfies],
+    searchTerms: ["MentionCacheFix"],
     isVencord: true,
     tags: ["Chat", "Utility"],
 

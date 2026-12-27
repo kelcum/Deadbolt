@@ -148,6 +148,7 @@ definePlugin({
     name: "InstantScreenshare",
     description: "Request a stream on voice join or by shortcut. Desktop capture is not connected yet.",
     tags: ["Media", "Voice"],
+    searchTerms: ["ScreenshareKeybind"],
     authors: [Devs.HAHALOSAH, Devs.thororen, EquicordDevs.mart],
     settings,
 

@@ -160,7 +160,7 @@ fn aside(path: &Path) -> std::io::Result<PathBuf> {
 }
 
 // A loaded module can be renamed but not overwritten.
-fn replace(live: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn replace(live: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut staged = live.as_os_str().to_owned();
     staged.push(".new");
     fs::write(&staged, bytes)?;
