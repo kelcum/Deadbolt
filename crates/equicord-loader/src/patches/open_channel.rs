@@ -334,6 +334,19 @@ fn open(app: *mut c_void, target: Target) {
     });
 }
 
+pub(crate) fn open_dm(channel: u64) {
+    notifications::run_on_app(move |app| {
+        open(
+            app,
+            Target {
+                guild: 0,
+                channel,
+                message: 0,
+            },
+        )
+    });
+}
+
 fn parse(args: &Value) -> Result<Target, String> {
     let id = |index: usize| match &args[index] {
         Value::Null => Ok(0),
