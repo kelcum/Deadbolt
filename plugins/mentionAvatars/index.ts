@@ -5,6 +5,12 @@ import { addMentionAccessory } from "@utils/mentionAccessory";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
+    mentionsBelow: {
+        type: OptionType.BOOLEAN,
+        default: false,
+        description: "List the avatars and names of tagged people and roles below the message. Discord Phoenix can't show them inside the tag yet.",
+        onChange: () => refreshMessageAccessories(),
+    },
     showAtSymbol: {
         displayName: "Show @ Symbol",
         type: OptionType.BOOLEAN,
