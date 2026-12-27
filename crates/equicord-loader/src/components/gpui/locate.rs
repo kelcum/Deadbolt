@@ -2891,21 +2891,52 @@ pub fn switch_calls(image: &Image, basics: &Basics) -> Result<SwitchCalls, Strin
         return Err(missing.to_owned());
     }
     let labelled = calls(b"conjure-settings-live-reload")?;
-    let trial = choose(
-        image
-            .find(b"tier-trial-enabled")
+    let trials: Vec<_> = image
+        .find(b"tier-trial-enabled")
+        .into_iter()
+        .flat_map(|addr| image.lea_refs(addr))
+        .filter_map(|site| direct_calls(image, site, 0x300, false).ok())
+        .collect();
+    let change = |calls: &[usize]| calls.iter().position(|&call| callback_layout(image, call).is_ok());
+    let (trial, labelled) = if trials.iter().any(|calls| calls.first() == labelled.first()) {
+        let trial = choose(
+            trials.into_iter().filter(|calls| calls.first() == labelled.first()),
+            Survivors::One,
+            Ok,
+        )
+        .named("tier trial switch")?;
+        (trial, labelled)
+    } else {
+        let trial = choose(
+            trials.into_iter().filter(|calls| change(calls).is_some_and(|at| at > 0)),
+            Survivors::One,
+            Ok,
+        )
+        .named("tier trial switch")?;
+        // Another switch with the same label setter and a description takes the place of the live reload one.
+        let own = change(&trial).ok_or(missing)?;
+        let mut others: Vec<_> = image
+            .callers(trial[0])
             .into_iter()
-            .flat_map(|addr| image.lea_refs(addr))
             .filter_map(|site| direct_calls(image, site, 0x300, false).ok())
-            .filter(|calls| calls.first() == labelled.first()),
-        Survivors::One,
-        Ok,
-    )
-    .named("tier trial switch")?;
-    let change = labelled
-        .iter()
-        .position(|&call| callback_layout(image, call).is_ok())
-        .ok_or(missing)?;
+            .filter(|calls| calls.starts_with(&trial[..own]))
+            .filter_map(|calls| Some((change(&calls).filter(|&at| at > own)?, calls)))
+            .collect();
+        let shortest = others.iter().map(|&(at, _)| at).min().ok_or(missing)?;
+        others.retain(|&(at, _)| at == shortest);
+        let setters = others[0].1[..shortest].to_vec();
+        if others.iter().any(|(_, calls)| calls[..shortest] != setters) {
+            return Err("switches set their descriptions differently".to_owned());
+        }
+        let on_change = others[0].1[shortest];
+        let into_any = image
+            .find(b"leyline::hosted::Switch")
+            .into_iter()
+            .flat_map(|name| image.lea_refs(name))
+            .filter_map(|site| image.function_start(site));
+        (trial, setters.into_iter().chain([on_change]).chain(into_any).collect())
+    };
+    let change = change(&labelled).ok_or(missing)?;
     let pushes = |at: usize| {
         decode(image, at, 9).is_ok_and(|code| {
             let code: Vec<_> = code.into_iter().collect();
