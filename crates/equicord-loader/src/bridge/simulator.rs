@@ -479,6 +479,7 @@ fn phoenix_mirror_all_55_plugins_coexist_in_full_discord_session() {
             "plugins.TextReplace.stringRules",
             json!([{ "id": "r1", "find": " brb ", "replace": " be right back ", "onlyIfIncludes": "", "onlyIfNotIncludes": "", "scope": "myMessages" }]),
         );
+        settings_model::put("plugins.QuietHours.allowedUsers", json!("200"));
         settings_model::put("plugins.BlockKeywords.blockedWords", json!("secretleak"));
         settings_model::set("plugins.NoBlockedMessages.alsoHideIgnoredUsers", true);
         settings_model::put("plugins.NoReplyMention.userList", json!("200"));

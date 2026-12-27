@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use crate::api::gateway::Verdict;
 use crate::api::settings_model;
 use crate::patches::declared;
-use crate::plugins::{self, Dev};
+use crate::plugins::{self, Dev, user_plugins};
 use crate::utils::image::Image;
 use crate::{home, log};
 
@@ -653,7 +653,6 @@ fn parse_cow(code: Cow<'static, str>, userplugin: bool) -> Result<Source, String
     })
 }
 
-#[allow(dead_code)]
 fn parse(code: &str, userplugin: bool) -> Result<Source, String> {
     parse_cow(Cow::Owned(code.to_owned()), userplugin)
 }
@@ -743,6 +742,32 @@ fn save_meta_cache(path: &PathBuf, cache: &BTreeMap<String, MetaEntry>) {
     }
 }
 
+pub(crate) fn is_builtin(name: &str) -> bool {
+    builtin(name).is_some()
+}
+
+pub(crate) fn user_plugin_name(code: &str) -> Result<String, String> {
+    let source = parse(code, true)?;
+    if !source.patches.is_empty() {
+        return Err("user plugins can't patch Phoenix, so it has no @patch lines".to_owned());
+    }
+    #[cfg(feature = "quickjs")]
+    {
+        let checked = rquickjs::Runtime::new()
+            .and_then(|runtime| rquickjs::Context::full(&runtime))
+            .and_then(|context| context.with(|ctx| rquickjs::Module::declare(ctx, "userplugin", code).map(drop)));
+        if checked.is_err() {
+            return Err("that file is not valid JavaScript. TypeScript has to be bundled to .js first".to_owned());
+        }
+    }
+    Ok(source.name)
+}
+
+pub(crate) fn reload_user_plugin(name: String, code: Option<&str>) {
+    let source = code.and_then(|code| parse(code, true).ok());
+    send_priority(Task::Reload { name, source });
+}
+
 // A user plugin replaces a built-in one with the same name. Rust plugins are never replaced.
 fn sources() -> Vec<Source> {
     let mut sources: Vec<Source> = Vec::with_capacity(BUILTIN.len());
@@ -766,6 +791,20 @@ fn sources() -> Vec<Source> {
         match std::fs::read_to_string(&path) {
             Ok(code) => add(&path.display().to_string(), parse_cow(Cow::Owned(code), true)),
             Err(err) => log(&format!("plugins: {} could not be read: {err}", path.display())),
+        }
+    }
+    if user_plugins::allowed() {
+        for (folder, code) in user_plugins::installed() {
+            match user_plugin_name(&code).and_then(|_| parse(&code, true)) {
+                Ok(source)
+                    if !sources.iter().any(|other| other.name == source.name)
+                        && !plugins::all().iter().any(|plugin| plugin.name == source.name) =>
+                {
+                    sources.push(source);
+                }
+                Ok(source) => log(&format!("plugins: userplugins/{folder} uses a taken name, {}", source.name)),
+                Err(err) => log(&format!("plugins: userplugins/{folder} could not be read: {err}")),
+            }
         }
     }
     sources

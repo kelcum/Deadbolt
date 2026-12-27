@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::locate::{functions_referencing, x86_entry};
 use crate::api::{SharedString, settings_model};
+use crate::plugin_api::deadbolt_splash;
 use crate::utils::flow::{self, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Callees, Image};
@@ -94,7 +95,12 @@ fn choose<'a>(seed: usize, presets: bool, discord: bool, custom: &'a str, delimi
 }
 
 extern "C-unwind" fn select_tip(index: usize) -> Tip {
-    if settings_model::get("plugins.LoadingQuotes.enabled") {
+    deadbolt_splash::connecting_screen_drawn();
+    if deadbolt_splash::enabled() {
+        if let Some(text) = deadbolt_splash::tip(index, NATIVE_TIPS).and_then(|text| SharedString::try_owned(&text)) {
+            return Tip { kind: 0, text };
+        }
+    } else if settings_model::get("plugins.LoadingQuotes.enabled") {
         let custom = settings_model::value("plugins.LoadingQuotes.additionalQuotes");
         let delimiter = settings_model::value("plugins.LoadingQuotes.additionalQuotesDelimiter");
         let seed = RANDOM.get_or_init(RandomState::new).hash_one(index) as usize;

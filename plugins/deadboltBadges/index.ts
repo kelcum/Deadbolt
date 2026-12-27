@@ -27,6 +27,7 @@ type PublishedBadge = CustomBadge & { request?: { pair?: string; }; };
 interface Rendered {
     badges: Record<string, string>;
     roles: Partial<Record<RoleKey, string>>;
+    team?: Record<string, string>;
 }
 
 interface Remote {
@@ -36,7 +37,7 @@ interface Remote {
     prefs: Record<string, { hidden: string[]; }>;
 }
 
-const { K3, Zot, dxcoy, maws, reqon } = DeadboltDevs;
+const { K3, Zot, dxcoy, m0pu, maws, reqon } = DeadboltDevs;
 
 const team: TeamBadge[] = [
     {
@@ -94,7 +95,7 @@ const team: TeamBadge[] = [
         detail: "Helped build Deadbolt.",
         icon: "roleIcons/deadboltContributor.png",
         rarity: BadgeRarity.EPIC,
-        users: [Zot.id, "770744865675149323", dxcoy.id, maws.id],
+        users: [Zot.id, m0pu.id, dxcoy.id, maws.id],
         role: "contributor",
     },
     {
@@ -135,7 +136,7 @@ async function refresh() {
     };
     const [custom, rendered, roles, prefs] = await Promise.all([
         load("custom badges", getCustomBadges(), remote.custom),
-        load("badge images", getJson<Partial<Rendered>>(`${RENDERED}/badges.json`).then(({ badges, roles }) => badges && roles && { badges, roles }), remote.rendered),
+        load("badge images", getJson<Partial<Rendered>>(`${RENDERED}/badges.json`).then(({ badges, roles, team }) => badges && roles && { badges, roles, team }), remote.rendered),
         load("role badges", getJson<Partial<Remote>>(`${API}/roles`).then(({ roles }) => roles), remote.roles),
         load("hidden badges", getJson<Partial<Remote>>(`${API}/prefs`).then(({ prefs }) => prefs), remote.prefs),
     ]);
@@ -145,7 +146,7 @@ async function refresh() {
 
 function teamBadge({ id, name, detail, icon, rarity, role }: TeamBadge): ProfileBadge {
     const edit = role && remote.roles[role];
-    const image = role && remote.rendered.roles[role];
+    const image = role ? remote.rendered.roles[role] : remote.rendered.team?.[id];
     const iconSrc = image ? `${RENDERED}/${image}` : `${ICONS}/${icon}`;
     return {
         id,

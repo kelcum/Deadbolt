@@ -730,6 +730,12 @@ try {
     register("getDebugInfo", get_debug_info);
     register("relaunch", relaunch);
     register("listPluginSettings", list_plugin_settings);
+    register("clientImportSources", super::client_import::sources);
+    register("clientImportRun", super::client_import::run);
+    register("userPluginList", super::user_plugins::list);
+    register("userPluginSource", super::user_plugins::source);
+    register("userPluginInstall", super::user_plugins::install);
+    register("userPluginRemove", super::user_plugins::remove);
     register("openSettingsFolder", |_| {
         crate::components::settings::tabs::equicord::open_settings_folder();
         Ok(Value::Null)

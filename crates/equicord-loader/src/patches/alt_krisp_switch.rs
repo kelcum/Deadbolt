@@ -6,6 +6,8 @@ use iced_x86::{Mnemonic, OpKind, Register};
 
 use super::locate::{OUTSIDE_CALLS, functions_referencing, read_u32, x86_code, x86_entry};
 use crate::api::settings_model;
+use crate::plugin_api::notifications;
+use crate::plugins::natives;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::flow;
 use crate::utils::hook::Hook;
@@ -128,10 +130,33 @@ extern "C-unwind" fn set_noise_cancellation_detour(app: *mut c_void, source: u32
     f(app, source, notify, checked);
 }
 
+fn disable_voice_processing(app: *mut c_void, echo: bool, noise: bool, gain: bool) {
+    let patch_fn = VOICE_PROC_PATCH_FN.load(Ordering::Acquire);
+    if app.is_null() || patch_fn == 0 {
+        return;
+    }
+    let [echo, noise, gain] = [echo, noise, gain].map(|off| if off { 0u8 } else { 2 });
+    let patch: [u8; 4] = [echo, noise, noise, gain];
+    let f: extern "C-unwind" fn(*mut c_void, u32, u8, *const [u8; 4]) = unsafe { std::mem::transmute(patch_fn) };
+    f(app, 0x0000_0101, 1, &patch);
+}
+
+fn register_native() {
+    natives::register("disableVoiceProcessing", |args| {
+        let [Some(echo), Some(noise), Some(gain)] = [0, 1, 2].map(|index| args[index].as_bool()) else {
+            return Err("disableVoiceProcessing expects three booleans".to_owned());
+        };
+        Ok(serde_json::Value::Bool(notifications::run_on_app(move |app| {
+            disable_voice_processing(app, echo, noise, gain)
+        })))
+    });
+}
+
 pub fn install(image: &Image) -> String {
     match locate_alt_krisp_switch(image) {
         Ok(targets) => {
             VOICE_PROC_PATCH_FN.store(targets.set_voice_processing_patch, Ordering::Release);
+            register_native();
             // SAFETY: the detour takes the setter's (app, source, notify, state) and forwards them.
             match unsafe {
                 Hook::install(
