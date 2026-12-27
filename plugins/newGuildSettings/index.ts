@@ -153,6 +153,7 @@ definePlugin({
     name: "NewGuildSettings",
     description: "Automatically mute new servers and change various other settings upon joining",
     authors: [Devs.Glitch, Devs.Nuckyz, Devs.carince, Devs.Mopi, Devs.GabiRP],
+    searchTerms: ["MuteNewGuild", "mute", "server"],
     isVencord: true,
     isModified: true,
     tags: ["Servers", "Customisation"],

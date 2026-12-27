@@ -243,6 +243,7 @@ definePlugin({
     name: "ClientSideBlock",
     description: "Allows you to locally hide almost all content from any user",
     authors: [Devs.Samwich, EquicordDevs.KamiRu],
+    searchTerms: ["blocked", "block", "hide", "hidden", "noblockedmessages"],
     tags: ["Utility"],
     settings,
 

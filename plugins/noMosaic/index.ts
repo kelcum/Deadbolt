@@ -16,6 +16,7 @@ definePlugin({
     name: "NoMosaic",
     description: "Removes Discord image mosaic",
     tags: ["Media", "Appearance", "Chat"],
+    searchTerms: ["image", "mosaic", "media"],
     authors: [Devs.AutumnVN],
     isVencord: true,
     settings,

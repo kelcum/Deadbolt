@@ -249,7 +249,7 @@ impl Drop for Rig {
 
 #[test]
 fn header_fields_are_parsed_and_bad_names_rejected() {
-    let code = "// @name TestHeader\n// @description Does it.\n// @author some one 123\n// @author anon\n// @tags Chat, Fun ,\n// @enabled true\n// @vencord true\n// @modified true\n\n(() => {})(); // @description Late";
+    let code = "// @name TestHeader\n// @description Does it.\n// @author some one 123\n// @author anon\n// @tags Chat, Fun ,\n// @searchTerms LastFM, Now Playing\n// @enabled true\n// @deadbolt true\n// @vencord true\n// @modified true\n\n(() => {})(); // @description Late";
     let source = parse(code, false).unwrap();
     assert_eq!(source.name, "TestHeader");
     assert_eq!(source.manifest["description"], "Does it.");
@@ -257,11 +257,26 @@ fn header_fields_are_parsed_and_bad_names_rejected() {
     assert_eq!(restart.manifest["requiresRestart"], true);
     assert_eq!((source.authors[0].name, source.authors[0].id), ("some one", 123));
     assert_eq!((source.authors[1].name, source.authors[1].id), ("anon", 0));
-    assert!(source.enabled && source.vencord && source.modified);
+    assert!(source.enabled && source.deadbolt && source.vencord && source.modified);
+    assert!(!restart.deadbolt && restart.search_terms.is_empty());
+    assert_eq!(source.search_terms, ["LastFM", "Now Playing"]);
     assert_eq!(source.tags, ["Chat", "Fun"]);
     for bad in ["", "// @name ../x", "// @name a b", "(() => {})()"] {
         assert!(parse(bad, true).is_err());
     }
+}
+
+#[test]
+fn bundled_plugins_know_their_origin() {
+    let sources: Vec<_> = BUILTIN.iter().map(|(_, code)| parse_static(code).unwrap()).collect();
+    let origin = |name: &str| {
+        let source = sources.iter().find(|source| source.name == name).unwrap();
+        (source.deadbolt, source.vencord)
+    };
+    assert_eq!(origin("QuietHours"), (true, false));
+    assert_eq!(origin("CursorBuddy"), (false, false));
+    assert_eq!(origin("ViewIcons"), (false, true));
+    assert!(sources.iter().all(|source| !(source.deadbolt && source.vencord)));
 }
 
 #[test]

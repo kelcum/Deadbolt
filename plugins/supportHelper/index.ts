@@ -152,6 +152,7 @@ definePlugin({
     required: true,
     description: "Helps us provide support to you",
     authors: [Devs.Ven],
+    isVencord: true,
     tags: ["Utility"],
 
     commands: [

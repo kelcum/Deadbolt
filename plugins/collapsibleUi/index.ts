@@ -473,6 +473,7 @@ definePlugin({
     name: "CollapsibleUI",
     description: "Native collapsible channel, member, chat button, and user area surfaces.",
     tags: ["Appearance", "Customisation", "Chat", "Servers"],
+    searchTerms: ["ui", "sidebar", "collapsible"],
     authors: [EquicordDevs.benjii],
     settings,
     gateway: { "equicord:collapsible-ui-drag-release": endDrag },

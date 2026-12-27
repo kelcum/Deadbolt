@@ -104,6 +104,7 @@ definePlugin({
     name: "BetterForwards",
     description: "Message forward utilities including NSFW bypass and UI improvements.",
     authors: [Devs.thororen, Devs.sadan, Devs.nin0dev, EquicordDevs.VillainsRule, Devs.Davri],
+    searchTerms: ["selfForward", "betterForwardMeta"],
     tags: ["Chat", "Utility"],
     settings,
 

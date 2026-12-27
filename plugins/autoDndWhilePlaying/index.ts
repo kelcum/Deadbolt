@@ -86,6 +86,7 @@ definePlugin({
     name: "AutoDNDWhilePlaying",
     description: "Automatically updates your online status (online, idle, dnd) when launching games",
     authors: [Devs.thororen],
+    isVencord: true,
     tags: ["Activity", "Utility"],
     settings,
 

@@ -36,6 +36,7 @@ declare namespace Equicord {
         version?: string;
         authors: { name: string; id?: string; }[];
         tags?: string[];
+        searchTerms?: string[];
         enabledByDefault?: boolean;
         requiresRestart?: boolean;
         required?: boolean;
@@ -790,6 +791,7 @@ declare namespace Equicord {
     }
 
     /** A key going down or up in a focused Phoenix window. A before handler of "equicord:keydown" that returns false
+     * keeps the key from Phoenix, so a text input does not type it either. Windows and Linux x64 only. */
     interface KeyEvent extends Modifiers {
         code?: string;
         /** GPUI's lowercase name: "k", "1", "f9", "escape", "enter", "space", "backspace", "up", "pageup". */

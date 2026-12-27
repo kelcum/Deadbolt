@@ -43,6 +43,7 @@ static SETTINGS: [Setting; 1] = [Setting {
 
 pub static PLUGIN: Plugin = define_plugin! {
     name: "Settings",
+    vencord: true,
     description: "Adds settings UI and debug info.",
     authors: &[
         Dev { name: "Vendicated", id: 343383572805058560 },

@@ -69,6 +69,7 @@ definePlugin({
     name: "GoogleThat",
     description: "Adds a command to send a internet search link",
     authors: [Devs.Samwich, EquicordDevs.KrystalSkull],
+    searchTerms: ["search", "google", "query", "duckduckgo", "command"],
     tags: ["Commands", "Utility"],
     settings,
 
