@@ -440,6 +440,7 @@ definePlugin({
     name: "ShowMeYourName",
     description: "Display any permutation of custom nicknames, friend nicknames, server nicknames, display names, and usernames in chat.",
     authors: [EquicordDevs.Etorix, Devs.Rini, Devs.TheKodeToad, Devs.sadan, Devs.prism, EquicordDevs.penguinwokrs],
+    searchTerms: ["SMYN", "Nicknames", "Custom Nicknames"],
     isVencord: true,
     isModified: true,
     tags: ["Appearance", "Customisation"],

@@ -268,6 +268,7 @@ definePlugin({
     name: "FavoriteAnything",
     description: "Favorite any image, video, or file attachment",
     tags: ["Chat", "Media", "Utility"],
+    searchTerms: ["favorite"],
     authors: [Devs.Davri, Devs.nin0dev],
     settings,
 

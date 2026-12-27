@@ -371,6 +371,7 @@ definePlugin({
     name: "ServerInfo",
     description: "Allows you to view info about a server",
     tags: ["Servers", "Utility"],
+    searchTerms: ["guild", "info", "ServerProfile"],
     authors: [Devs.Ven, Devs.Nuckyz, EquicordDevs.Z1xus],
     isVencord: true,
     isModified: true,

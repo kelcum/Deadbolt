@@ -745,6 +745,7 @@ definePlugin({
     name: "MusicControls",
     description: "Music Controls and Lyrics for multiple services ",
     tags: ["Media", "Activity"],
+    searchTerms: ["Spotify", "SpotifyControls", "SpotifyLyrics", "Tidal", "TidalControls", "TidalLyrics"],
     authors: [Devs.Ven, Devs.afn, Devs.KraXen72, Devs.Av32000, Devs.nin0dev, Devs.thororen, EquicordDevs.vmohammad, Devs.Joona],
     settings,
 

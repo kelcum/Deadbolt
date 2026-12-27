@@ -52,6 +52,8 @@ definePlugin({
 - The description is shown to users: capital first, period at the end.
 - A plugin is off until the user turns it on, unless it sets `enabledByDefault`.
 - A port of an upstream Vencord plugin sets `isVencord: true`, and `isModified: true` as well if Equicord changed it significantly.
+- A Deadbolt plugin has its folder name in `plugins/deadbolt.json`. The plugins page shows those with the Deadbolt icon and under Show Deadbolt.
+- `searchTerms` are extra words the plugin search finds the plugin by. No commas in them.
 
 ## What a plugin can use
 
