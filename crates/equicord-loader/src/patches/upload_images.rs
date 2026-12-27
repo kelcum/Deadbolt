@@ -58,7 +58,7 @@ pub(super) fn prepare(path: &Path, into: &Path, batch: &mut Batch) -> std::io::R
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return Ok(None);
     };
-    let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+    let (_, extension) = name.rsplit_once('.').unwrap_or((name, ""));
     if !["jpg", "jpeg", "jfif", "pjpeg", "pjp", "png", "apng", "webp", "bmp"]
         .contains(&extension.to_ascii_lowercase().as_str())
     {
@@ -68,7 +68,18 @@ pub(super) fn prepare(path: &Path, into: &Path, batch: &mut Batch) -> std::io::R
     if !metadata.is_file() || metadata.len() > MOST_BYTES {
         return Ok(None);
     }
-    let mut data = std::fs::read(path)?;
+    let Some((name, data)) = clean(name, std::fs::read(path)?, batch) else {
+        return Ok(None);
+    };
+    std::fs::create_dir_all(into)?;
+    let target = into.join(name);
+    std::fs::write(&target, data)?;
+    Ok(Some(target))
+}
+
+pub(super) fn clean(name: &str, mut data: Vec<u8>, batch: &mut Batch) -> Option<(String, Vec<u8>)> {
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let full = data.len() as u64;
     let mut name = name.to_owned();
     let mut changed = false;
     if enabled("StripImageMetadata") {
@@ -95,7 +106,7 @@ pub(super) fn prepare(path: &Path, into: &Path, batch: &mut Batch) -> std::io::R
                     let megabytes = |bytes: u64| format!("{:.1} MB", bytes as f64 / 1024.0 / 1024.0);
                     let text = format!(
                         "Shrunk {name} from {} to {} so it fits.",
-                        megabytes(metadata.len()),
+                        megabytes(full),
                         megabytes(small.len() as u64)
                     );
                     batch.messages.push((text, "success"));
@@ -115,13 +126,7 @@ pub(super) fn prepare(path: &Path, into: &Path, batch: &mut Batch) -> std::io::R
             }
         }
     }
-    if !changed {
-        return Ok(None);
-    }
-    std::fs::create_dir_all(into)?;
-    let target = into.join(name);
-    std::fs::write(&target, data)?;
-    Ok(Some(target))
+    changed.then_some((name, data))
 }
 
 fn shrink(data: &[u8], limit: u64) -> image::ImageResult<Option<(Vec<u8>, &'static str)>> {

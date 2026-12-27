@@ -9,11 +9,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::locate::{functions_referencing, read_u32, x86_code, x86_entry, x86_has_immediate};
 use super::upload_images;
 use crate::api::settings_model;
+use crate::components::gpui::allocate;
 use crate::log;
 use crate::utils::arm64::{self, Ins};
-use crate::utils::flow::{self, Value};
+use crate::utils::flow::{self, Holder, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Callees, Image, Survivors, choose};
+use crate::utils::ops::{Op, Target};
 
 const EXTENSIONS: &str = ".psd,.blend,.exe,.dmg,.app,.apk,.iso";
 const MOST_BYTES: usize = 512 << 20;
@@ -22,6 +24,7 @@ const MOST_FILES: usize = 0xffff;
 static STAGE: AtomicUsize = AtomicUsize::new(0);
 static ADD: AtomicUsize = AtomicUsize::new(0);
 static DROP: AtomicUsize = AtomicUsize::new(0);
+static PASTE: AtomicUsize = AtomicUsize::new(0);
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
@@ -43,6 +46,7 @@ struct Staged([usize; 4]);
 
 type Stage = extern "C-unwind" fn(*const RawPath, usize) -> Staged;
 type Add = extern "C-unwind" fn(*mut c_void, *mut c_void, *const u8, usize, *mut c_void) -> usize;
+type Pasted = extern "C-unwind" fn(*mut c_void, *mut [usize; 3], *mut [usize; 3], *mut c_void) -> usize;
 type Dropped = extern "C-unwind" fn(*mut c_void, *mut c_void, usize, *mut c_void, *mut c_void) -> usize;
 
 fn wanted(name: &str, extensions: &str) -> bool {
@@ -293,6 +297,49 @@ extern "C-unwind" fn add_detour(
     added
 }
 
+unsafe fn clean_pasted(name: *mut [usize; 3], bytes: *mut [usize; 3]) {
+    // SAFETY: Phoenix moves its String and Vec<u8> in, both laid out as capacity, pointer and length.
+    unsafe {
+        let ([room, name_at, name_len], [capacity, at, len]) = (name.read(), bytes.read());
+        let text = std::slice::from_raw_parts(name_at as *const u8, name_len);
+        let Ok(text) = std::str::from_utf8(text) else { return };
+        let mut batch = upload_images::Batch::default();
+        let data = std::slice::from_raw_parts(at as *const u8, len).to_vec();
+        if let Some((text, data)) = upload_images::clean(text, data, &mut batch)
+            && data.len() <= capacity
+        {
+            let target = if text.len() <= room {
+                name_at as *mut u8
+            } else {
+                allocate(1, text.len())
+            };
+            if target.is_null() {
+                return;
+            }
+            std::ptr::copy_nonoverlapping(text.as_ptr(), target, text.len());
+            name.write([room.max(text.len()), target as usize, text.len()]);
+            std::ptr::copy_nonoverlapping(data.as_ptr(), at as *mut u8, data.len());
+            bytes.write([capacity, at, data.len()]);
+        }
+        batch.announce();
+    }
+}
+
+extern "C-unwind" fn paste_detour(
+    pane: *mut c_void,
+    name: *mut [usize; 3],
+    bytes: *mut [usize; 3],
+    cx: *mut c_void,
+) -> usize {
+    if upload_images::active() {
+        // SAFETY: Phoenix passes both by address and reads them only after this.
+        unsafe { clean_pasted(name, bytes) };
+    }
+    // SAFETY: set before the entry is patched.
+    let original: Pasted = unsafe { std::mem::transmute(PASTE.load(Ordering::Acquire)) };
+    original(pane, name, bytes, cx)
+}
+
 extern "C-unwind" fn drop_detour(
     pane: *mut c_void,
     paths: *mut c_void,
@@ -317,6 +364,7 @@ struct Found {
     stage: usize,
     add: usize,
     dropped: usize,
+    paste: Result<usize, String>,
 }
 
 fn locate(image: &Image) -> Result<Found, String> {
@@ -388,7 +436,30 @@ fn locate(image: &Image) -> Result<Found, String> {
             .ok_or_else(|| format!("{add:#x} is not given the file_picker source"))
     })
     .named("add files")?;
+    let direct = |function: usize| -> BTreeSet<usize> { image.callees(function, Callees::CALLS).into_iter().collect() };
+    let handlers = callers(add);
+    let (staging, adding) = (direct(stage), direct(add));
+    let pasted = choose(functions_referencing(image, b"clipboard"), Survivors::One, |function| {
+        let calls = direct(function);
+        let uploads = image.function_bounds(function).is_some_and(|(start, end)| {
+            flow::walk(image, start, end, |insn, state| {
+                let sized = matches!(
+                    (insn.op, state.argument(2)),
+                    (Op::Call(Target::Direct(call)), Value::Loaded { from: Holder::Argument(2), offset: 0x10, .. })
+                        if staging.contains(&call)
+                );
+                if sized { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+            })
+            .is_some()
+        });
+        let stages = calls.iter().any(|call| adding.contains(call) && !staging.contains(call));
+        (uploads && stages && !callers(function).is_disjoint(&handlers))
+            .then_some(function)
+            .ok_or_else(|| format!("{function:#x} does not stage a pasted image"))
+    })
+    .named("paste image");
     Ok(Found {
+        paste: pasted.and_then(|pasted| x86_entry(image, pasted, 4)),
         stage: x86_entry(image, stage, 3)?,
         add: x86_entry(image, add, 5)?,
         dropped: x86_entry(image, dropped, 5)?,
@@ -415,7 +486,12 @@ pub fn install(image: &Image) -> String {
     } {
         Ok(()) => {
             upload_images::register();
-            format!("AutoZipper: hooked file staging at {:#x}", found.stage - image.base)
+            // SAFETY: as above.
+            let pasted = found.paste.and_then(|paste| unsafe {
+                Hook::install_all(&[(paste, paste_detour as *const () as usize, &PASTE)]).map_err(|(_, err)| err.to_string())
+            });
+            let pasted = pasted.map_or_else(|err| format!(", pasted images are left alone: {err}"), |()| String::new());
+            format!("AutoZipper: hooked file staging at {:#x}{pasted}", found.stage - image.base)
         }
         Err((_, err)) => format!("AutoZipper: {err}"),
     }
@@ -437,7 +513,36 @@ mod tests {
             pins.address("stage", found.stage);
             pins.address("add", found.add);
             pins.address("drop", found.dropped);
+            if variable == "EQUICORD_TEST_PE" {
+                println!("paste {:#x}", found.paste.unwrap_or_else(|err| panic!("{err}")) - image.base);
+            }
         }
+    }
+
+    #[test]
+    fn a_pasted_image_shrinks_in_place_and_can_get_a_longer_name() {
+        let _lock = settings_model::tests::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        settings_model::set("plugins.StripImageMetadata.enabled", true);
+        settings_model::set("plugins.StripImageMetadata.showToast", false);
+        let chunk = |kind: &[u8], body: &[u8]| {
+            let mut out = (body.len() as u32).to_be_bytes().to_vec();
+            out.extend([kind, body, &[0; 4]].concat());
+            out
+        };
+        let plain = [b"\x89PNG\r\n\x1a\n".to_vec(), chunk(b"IHDR", &[0; 13]), chunk(b"IEND", b"")].concat();
+        let mut data = plain.clone();
+        data.splice(33..33, chunk(b"tEXt", b"GPS\0here"));
+        let mut text = b"image.png".to_vec();
+        let mut name = [text.capacity(), text.as_mut_ptr() as usize, text.len()];
+        let mut bytes = [data.capacity(), data.as_mut_ptr() as usize, data.len()];
+        // SAFETY: both arrays describe the live vectors above.
+        let kept = unsafe {
+            clean_pasted(&mut name, &mut bytes);
+            std::slice::from_raw_parts(bytes[1] as *const u8, bytes[2])
+        };
+        settings_model::set("plugins.StripImageMetadata.enabled", false);
+        assert_eq!(kept, plain);
+        assert_eq!((bytes[1], name[2]), (data.as_ptr() as usize, 9));
     }
 
     #[test]
