@@ -15,6 +15,7 @@ pub mod local_activity;
 pub mod member_list_decorators;
 pub(crate) mod message_accessories;
 pub(crate) mod content_warning;
+pub(crate) mod screen_cover;
 pub(crate) mod message_content_layout;
 pub mod message_decorations;
 pub mod message_popover;

@@ -235,6 +235,12 @@ extern "C-unwind" fn show_detour(workspace: *mut c_void, channel: u64, tag: u64,
     let original: Show = unsafe { std::mem::transmute(TRAMPOLINE.load(Ordering::Acquire)) };
     original(workspace, channel, tag, message, cx);
     if extensions::is_snowflake(channel) {
+        if tag == 1 && extensions::is_snowflake(message) {
+            crate::bridge::dispatch_event(
+                "equicord:message-jump",
+                json!({ "channelId": channel.to_string(), "messageId": message.to_string() }),
+            );
+        }
         let guild = crate::api::state::channel_guild_id(channel).filter(|&guild| extensions::is_snowflake(guild));
         crate::bridge::dispatch_event(
             "equicord:channel-select",

@@ -240,7 +240,11 @@ impl Job {
                     return Ok(Output::Frames(frames));
                 }
                 reader.limits(limits);
-                let image = reader.decode()?.into_rgba8();
+                let mut decoder = reader.into_decoder()?;
+                let orientation = decoder.orientation()?;
+                let mut image = DynamicImage::from_decoder(decoder)?;
+                image.apply_orientation(orientation);
+                let image = image.into_rgba8();
                 return Ok(Output::Frames(vec![Frame::new(image)]));
             }
             Self::Text {

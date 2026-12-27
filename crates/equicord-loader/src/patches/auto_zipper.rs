@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::locate::{functions_referencing, read_u32, x86_code, x86_entry, x86_has_immediate};
+use super::upload_images;
 use crate::api::settings_model;
 use crate::log;
 use crate::utils::arm64::{self, Ins};
@@ -187,9 +188,11 @@ fn zipped(path: &Path, extensions: &str, into: &Path) -> io::Result<Option<PathB
 extern "C-unwind" fn stage_detour(paths: *const RawPath, count: usize) -> Staged {
     // SAFETY: set before the entry is patched.
     let original: Stage = unsafe { std::mem::transmute(STAGE.load(Ordering::Acquire)) };
-    if count == 0 || !ZIPPING.get() || !settings_model::get_or("plugins.AutoZipper.enabled", false) {
+    let zipping = ZIPPING.get() && settings_model::get_or("plugins.AutoZipper.enabled", false);
+    if count == 0 || !zipping && !upload_images::active() {
         return original(paths, count);
     }
+    let mut batch = upload_images::Batch::default();
     let extensions = settings_model::value("plugins.AutoZipper.extensions")
         .and_then(|value| value.as_str().map(str::to_owned))
         .unwrap_or_else(|| EXTENSIONS.to_owned());
@@ -202,7 +205,16 @@ extern "C-unwind" fn stage_detour(paths: *const RawPath, count: usize) -> Staged
             continue;
         };
         let into = folder().join(NEXT.fetch_add(1, Ordering::Relaxed).to_string());
-        match zipped(Path::new(path), &extensions, &into) {
+        let archive = if zipping {
+            zipped(Path::new(path), &extensions, &into)
+        } else {
+            Ok(None)
+        };
+        let changed = match archive {
+            Ok(None) => upload_images::prepare(Path::new(path), &into, &mut batch),
+            archive => archive,
+        };
+        match changed {
             Ok(Some(zip)) => {
                 let Some(zip) = zip.to_str().map(str::to_owned) else {
                     continue;
@@ -217,10 +229,12 @@ extern "C-unwind" fn stage_detour(paths: *const RawPath, count: usize) -> Staged
                 kept.push(zip);
             }
             Ok(None) => {}
-            Err(err) => log(&format!("AutoZipper: a file could not be zipped: {err}")),
+            Err(err) => log(&format!("AutoZipper: a file could not be zipped or cleaned: {err}")),
         }
     }
-    original(paths.as_ptr(), paths.len())
+    let staged = original(paths.as_ptr(), paths.len());
+    batch.announce();
+    staged
 }
 
 /// Stage an editor export through the same path as a file picker selection.
@@ -395,7 +409,10 @@ pub fn install(image: &Image) -> String {
             (found.dropped, drop_detour as *const () as usize, &DROP),
         ])
     } {
-        Ok(()) => format!("AutoZipper: hooked file staging at {:#x}", found.stage - image.base),
+        Ok(()) => {
+            upload_images::register();
+            format!("AutoZipper: hooked file staging at {:#x}", found.stage - image.base)
+        }
         Err((_, err)) => format!("AutoZipper: {err}"),
     }
 }

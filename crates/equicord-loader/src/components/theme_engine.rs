@@ -231,6 +231,10 @@ pub fn stock_overlay() -> bool {
     IN_OVERLAY.with(Cell::get) && !OVERLAY_THEMED.load(Ordering::Relaxed)
 }
 
+pub(crate) fn root_hooked() -> bool {
+    ROOT_TRAMP.load(Ordering::Acquire) != 0 && WINDOW_SIZE.load(Ordering::Relaxed) != 0
+}
+
 pub fn window_drawn() {
     DRAWN_ROOT.set(0);
     IN_OVERLAY.set(false);
@@ -1237,6 +1241,7 @@ fn on_setting_change(key: &str) {
 fn add_splash(element: *mut [u64; 4], window: *const u8, app: *mut c_void) {
     if !stock_overlay() {
         let size_at = WINDOW_SIZE.load(Ordering::Relaxed);
+        crate::plugin_api::screen_cover::render(element, window, app, size_at, DRAWN_ROOT.get());
         crate::plugin_api::deadbolt_splash::cover(element, window, app, size_at, DRAWN_ROOT.get());
     }
 }
