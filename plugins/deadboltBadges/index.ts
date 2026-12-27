@@ -27,6 +27,7 @@ type PublishedBadge = CustomBadge & { request?: { pair?: string; }; };
 interface Rendered {
     badges: Record<string, string>;
     roles: Partial<Record<RoleKey, string>>;
+    team?: Record<string, string>;
 }
 
 interface Remote {
@@ -135,7 +136,7 @@ async function refresh() {
     };
     const [custom, rendered, roles, prefs] = await Promise.all([
         load("custom badges", getCustomBadges(), remote.custom),
-        load("badge images", getJson<Partial<Rendered>>(`${RENDERED}/badges.json`).then(({ badges, roles }) => badges && roles && { badges, roles }), remote.rendered),
+        load("badge images", getJson<Partial<Rendered>>(`${RENDERED}/badges.json`).then(({ badges, roles, team }) => badges && roles && { badges, roles, team }), remote.rendered),
         load("role badges", getJson<Partial<Remote>>(`${API}/roles`).then(({ roles }) => roles), remote.roles),
         load("hidden badges", getJson<Partial<Remote>>(`${API}/prefs`).then(({ prefs }) => prefs), remote.prefs),
     ]);
@@ -145,7 +146,7 @@ async function refresh() {
 
 function teamBadge({ id, name, detail, icon, rarity, role }: TeamBadge): ProfileBadge {
     const edit = role && remote.roles[role];
-    const image = role && remote.rendered.roles[role];
+    const image = role ? remote.rendered.roles[role] : remote.rendered.team?.[id];
     const iconSrc = image ? `${RENDERED}/${image}` : `${ICONS}/${icon}`;
     return {
         id,
