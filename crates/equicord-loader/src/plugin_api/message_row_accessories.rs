@@ -3,6 +3,7 @@ use iced_x86::{InstructionInfoFactory, OpAccess};
 
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 
+#[cfg(all(test, windows, target_arch = "x86_64"))]
 use crate::patches::locate::pe_guard_dispatch_slot;
 use crate::utils::{
     arguments,
