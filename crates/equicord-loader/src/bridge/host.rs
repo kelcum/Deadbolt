@@ -573,6 +573,32 @@ pub(super) fn read_upload(owner: &str, id: u32, upload: u32, offset: f64) {
     });
 }
 
+pub(super) fn draft_uploads(owner: &str, id: u32, channel: &str, op: String, args: &str) {
+    use crate::patches::draft_uploads::{Answer, run};
+    let plugin = owner.to_owned();
+    let channel = channel.parse().unwrap_or_default();
+    let args = serde_json::from_str(args).unwrap_or_default();
+    std::thread::spawn(move || {
+        let payload = match run(channel, &op, &args) {
+            Ok(Answer::Value(value)) => json!({ "file": true, "value": value }),
+            Ok(Answer::Bytes(bytes)) => {
+                UPLOAD_CHUNKS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert((plugin.clone(), id), bytes);
+                json!({ "file": true, "bytes": true })
+            }
+            Ok(Answer::Path(_)) => json!({ "file": true, "error": "the attachment was not read" }),
+            Err(error) => json!({ "file": true, "error": error }),
+        };
+        super::send(Task::Settled {
+            plugin,
+            id,
+            json: payload.to_string(),
+        });
+    });
+}
+
 pub(super) fn take_upload_chunk(owner: &str, id: u32) -> Vec<u8> {
     UPLOAD_CHUNKS
         .lock()

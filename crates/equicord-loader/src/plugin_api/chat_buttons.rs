@@ -1205,6 +1205,8 @@ type Compose = extern "C-unwind" fn(usize, usize, u64, usize, usize, usize) -> u
 extern "C-unwind" fn compose(out: usize, pane: usize, channel: u64, a: usize, b: usize, c: usize) -> usize {
     let previous = native::ELEMENTS.replace((0, 0));
     COMPOSER_CHANNEL.store(channel, Ordering::Relaxed);
+    // SAFETY: Phoenix passes the pane's Context last and draws it on the main thread.
+    unsafe { crate::patches::draft_uploads::note(channel, c as *mut _) };
     // SAFETY: set before the entry is patched.
     let original: Compose = unsafe { std::mem::transmute(COMPOSER_TRAMP.load(Ordering::Acquire)) };
     let previous_cx = COMPOSER_CX.swap(c, Ordering::Relaxed);

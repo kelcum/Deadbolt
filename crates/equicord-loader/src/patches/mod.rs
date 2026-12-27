@@ -37,6 +37,7 @@ pub mod declared;
 pub mod declutter;
 pub mod decor;
 pub mod disable_call_idle;
+pub mod draft_uploads;
 pub mod edit_attachments;
 pub mod font_loader;
 pub mod force_owner_crown;

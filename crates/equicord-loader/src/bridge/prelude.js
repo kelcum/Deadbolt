@@ -872,6 +872,11 @@
         requests.set(request, { resolve, reject, file: "upload" });
         host.readUpload(request, id, offset);
     });
+    const draftUploads = (channelId, op, args = {}) => new Promise((resolve, reject) => {
+        const id = host.requestId();
+        requests.set(id, { resolve, reject, file: "draft" });
+        host.draftUploads(id, String(channelId), op, JSON.stringify(args));
+    });
     const imageTypes = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", bmp: "image/bmp" };
     const cloudUpload = (option, { id, filename, size }) => {
         const mimeType = imageTypes[filename.split(".").pop().toLowerCase()] ?? "application/octet-stream";
@@ -1456,6 +1461,13 @@
                     host.attachImage(id, String(channelId), bytes);
                 });
             },
+            draft: Object.freeze({
+                list: channelId => draftUploads(channelId, "list"),
+                bytes: (channelId, id) => draftUploads(channelId, "bytes", { id: String(id) }),
+                edit: (channelId, id, { filename, description, spoiler }) => draftUploads(channelId, "edit", { id: String(id), filename, description, spoiler }),
+                move: (channelId, id, index) => draftUploads(channelId, "move", { id: String(id), index }),
+                remove: (channelId, id) => draftUploads(channelId, "remove", { id: String(id) }),
+            }),
             saveBytes(defaultName, bytes, options = {}) {
                 return new Promise((resolve, reject) => {
                     const id = host.requestId();
@@ -3336,6 +3348,7 @@
                 if (file === "pickFiles") {
                     return resolve(parsed.cancelled ? null : parsed.files.map(({ name, bytesBase64 }) => ({ name, bytes: base64ToBytes(bytesBase64) })));
                 }
+                if (file === "draft") return resolve(parsed.bytes ? host.takeUploadChunk(id) : parsed.value);
                 if (file === "upload") return resolve({ size: parsed.size, chunk: host.takeUploadChunk(id) });
                 return resolve(Boolean(parsed.saved));
             }

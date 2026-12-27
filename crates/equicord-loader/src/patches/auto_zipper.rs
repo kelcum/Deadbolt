@@ -395,6 +395,10 @@ fn locate(image: &Image) -> Result<Found, String> {
     })
 }
 
+pub(super) fn staging(image: &Image) -> Result<(usize, usize), String> {
+    locate(image).map(|found| (found.stage, found.add))
+}
+
 pub fn install(image: &Image) -> String {
     let found = match locate(image) {
         Ok(found) => found,
