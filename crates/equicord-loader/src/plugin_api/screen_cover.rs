@@ -65,6 +65,10 @@ fn active() -> Option<(usize, Vec<String>)> {
     })
 }
 
+pub(crate) fn covering() -> bool {
+    active().is_some()
+}
+
 pub(crate) fn render(element: *mut [u64; 4], window: *const u8, app: *mut c_void, size_at: usize, root: u64) {
     if window.is_null() || size_at == 0 || !gpui::is_ready() {
         return;
@@ -163,4 +167,18 @@ pub(crate) fn set_password(args: &Value) -> Result<Value, String> {
     let saved = json!({ "salt": salt, "hash": digest(&salt, next) });
     std::fs::write(file, saved.to_string()).map_err(|err| format!("Could not save the password: {}", err.kind()))?;
     Ok(Value::Bool(true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn covers_only_while_its_plugin_is_on() {
+        assert!(!covering());
+        covers()[1] = Some(vec!["Deadbolt".to_owned()]);
+        assert_eq!(covering(), settings_model::get("plugins.AppLock.enabled"));
+        covers()[1] = None;
+        assert!(!covering());
+    }
 }
