@@ -298,12 +298,19 @@ fn on_attach() {
         status.extend(patches::at_someone::install(host));
         status.push(patches::mic_loopback_tester::install(host));
         status.push(crate::plugin_api::self_voice::install(host));
+        status.push(crate::plugin_api::voice_settings::install(host));
         status.push(crate::plugin_api::speaking::install(host));
         status.push(crate::plugin_api::messages_loaded::install(host));
         status.push(patches::font_loader::install(host));
         status.extend(patches::native_audio::install(host));
         status.push(patches::message_alerts::install(host));
         status.push(patches::open_channel::install(host));
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        status.push(patches::voice_chat::install(host));
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        status.push(patches::highlight_words::install(host));
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        status.push(patches::side_chat::install(host));
         status.push(patches::authorize_page::install(host));
         status.push(patches::account_panel_server_profile::install(host));
         status.push(crate::plugin_api::streamer_mode::install(host));

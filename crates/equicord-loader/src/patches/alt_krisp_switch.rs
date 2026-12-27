@@ -152,6 +152,40 @@ fn register_native() {
     });
 }
 
+fn set_voice_processing(app: *mut c_void, patch: [u8; 4]) {
+    let patch_fn = VOICE_PROC_PATCH_FN.load(Ordering::Acquire);
+    if app.is_null() || patch_fn == 0 {
+        return;
+    }
+    // SAFETY: as in `disable_voice_processing`.
+    let f: extern "C-unwind" fn(*mut c_void, u32, u8, *const [u8; 4]) = unsafe { std::mem::transmute(patch_fn) };
+    f(app, 0x0000_0101, 1, &patch);
+}
+
+pub fn register_processing() {
+    if VOICE_PROC_PATCH_FN.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    natives::register("setVoiceProcessing", |args| {
+        let mut patch = [2u8; 4];
+        for (part, name) in patch.iter_mut().zip([
+            "echoCancellation",
+            "noiseSuppression",
+            "noiseCancellation",
+            "automaticGainControl",
+        ]) {
+            if let Some(on) = args[0][name].as_bool() {
+                *part = u8::from(on);
+            }
+        }
+        let queued = notifications::run_on_app(move |app| set_voice_processing(app, patch));
+        if queued {
+            notifications::wake();
+        }
+        Ok(serde_json::Value::Bool(queued))
+    });
+}
+
 pub fn install(image: &Image) -> String {
     match locate_alt_krisp_switch(image) {
         Ok(targets) => {

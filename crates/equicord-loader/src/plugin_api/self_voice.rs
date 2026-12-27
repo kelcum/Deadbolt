@@ -248,6 +248,10 @@ fn read(voice: &Voice, app: *mut c_void) -> u8 {
     }
 }
 
+pub fn ready(app: *mut c_void) -> bool {
+    VOICE.get().is_some_and(|voice| read(voice, app) & KNOWN != 0)
+}
+
 pub fn watch(app: *mut c_void) {
     let Some(voice) = VOICE.get() else { return };
     let state = read(voice, app);

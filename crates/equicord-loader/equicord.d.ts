@@ -369,6 +369,7 @@ declare namespace Equicord {
          * "equicord:streamer-mode" is sent with { enabled: boolean } when streamer mode turns on or off.
          * "equicord:speaking" is sent with { userId: string, speakingFlags: number } when someone in your call, you
          * included, starts or stops speaking.
+         * "equicord:speaking-while-muted" is sent with {} while Phoenix hears you talk with your mic muted.
          * "equicord:draft-change" is sent with { channelId: string, draft: string } when a chat input's text changes.
          * "equicord:message-edit" is sent with { channelId: string, messageId: string } when you start editing a message.
          * "equicord:edit-paste" is sent with { channelId: string, messageId: string, files?: { name: string, bytesBase64: string }[], error?: string }
@@ -735,6 +736,22 @@ declare namespace Equicord {
 
     type AudioProcessor = (data: PreprocessAudioData) => void;
 
+    type InputMode = "VOICE_ACTIVITY" | "PUSH_TO_TALK";
+
+    /** Parts this build could not find are left out. */
+    interface VoiceSettings {
+        inputMode?: InputMode;
+        inputVolume?: number;
+        outputVolume?: number;
+        inputDevice?: string;
+        outputDevice?: string;
+        echoCancellation?: boolean;
+        noiseSuppression?: boolean;
+        noiseCancellation?: boolean;
+        automaticGainControl?: boolean;
+        users?: Record<string, { volume: number; muted: boolean; }>;
+    }
+
     interface AudioPlayerOptions {
         analyze?: boolean;
         /** 0 to 100, 100 by default. */
@@ -837,6 +854,10 @@ declare namespace Equicord {
         /** Opens a channel in Phoenix's window, at a message when one is given. Leave guildId out for DMs. */
         openChannel?(channelId: string, guildId?: string | null, messageId?: string | null): boolean;
         setNameContrast?(settings: { min: number; background: string; } | null): boolean;
+        /** Shows or hides the text chat in the call view of a voice or stage channel. Windows x64 only. */
+        setVoiceChatOpen?(channelId: string, open: boolean): boolean;
+        /** Opens a text channel, thread or DM in the side pane beside the main chat, where Phoenix shows threads. Windows x64 only. */
+        openSideChat?(channelId: string): boolean;
         /** Opens the Friends page in Phoenix's window. */
         openFriends?(): boolean;
         openUserProfile?(userId: string): boolean;
@@ -892,6 +913,8 @@ declare namespace Equicord {
         } | null;
         setDevBanner?(text: string | null): boolean;
         setEmojiImages?(folder: string | null): boolean;
+        /** Marks these words in chat messages with Phoenix's own highlight, outside code, links and mentions. An empty list turns it off. Windows x64 only. */
+        setHighlightWords?(settings: { words: string[]; wholeWords: boolean; caseSensitive: boolean; }): boolean;
         setTypingTweaks?(data: {
             showAvatars: boolean;
             showRoleColors: boolean;
@@ -933,6 +956,22 @@ declare namespace Equicord {
          * gets `equicord:self-voice-state` with the same object when either changes. */
         selfVoiceState?(): { mute: boolean; deaf: boolean } | null;
         disableVoiceProcessing?(echo: boolean, noise: boolean, gain: boolean): boolean;
+        /** Changes the parts that are given and leaves the rest alone. noiseCancellation is Krisp. */
+        setVoiceProcessing?(settings: Partial<Pick<VoiceSettings, "echoCancellation" | "noiseSuppression" | "noiseCancellation" | "automaticGainControl">>): boolean;
+        /** Asks for your voice settings, and the local volume and mute of up to 100 users. The answer is sent as
+         * `equicord:voice-settings` with { request, settings }, where request is the number returned here. Null when it can't. */
+        requestVoiceSettings?(userIds?: readonly string[]): number | null;
+        setInputMode?(mode: InputMode): boolean;
+        /** Volumes are 0 to 200 like in Phoenix's own sliders. The input volume stops at 100. */
+        setInputVolume?(volume: number): boolean;
+        setOutputVolume?(volume: number): boolean;
+        /** Takes an id from `requestVoiceSettings`, or "default". */
+        setInputDevice?(id: string): boolean;
+        setOutputDevice?(id: string): boolean;
+        /** Sets how loud someone is for you only, 0 to 200. */
+        setUserVolume?(userId: string, volume: number): boolean;
+        /** Mutes someone for you only. */
+        setUserMute?(userId: string, muted: boolean): boolean;
         /** Toggles self mute or self deafen the way Phoenix's keybinds do. False when it can't. */
         toggleSelfMute?(): boolean;
         toggleSelfDeaf?(): boolean;

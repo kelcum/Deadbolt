@@ -18,6 +18,7 @@ static SPEAKING: Mutex<(usize, Vec<(String, u32)>)> = Mutex::new((0, Vec::new())
 pub struct Speaking {
     handler: usize,
     kind: u64,
+    muted_kind: Option<u64>,
     user_id: usize,
     flags: usize,
 }
@@ -193,6 +194,18 @@ fn arm(image: &Image, abi: Abi, case: usize, event_regs: u64) -> Arm {
     Arm { loads, call: None }
 }
 
+fn arm_naming(image: &Image, cases: &[usize], name: &[u8]) -> Option<usize> {
+    let texts = image.find(name);
+    let mut arms = cases.iter().enumerate().filter(|&(_, &case)| {
+        ops::code(image, case, case + 0x40)
+            .into_iter()
+            .take_while(|insn| !matches!(insn.op, Op::Call(_) | Op::Branch(_) | Op::Jump(_) | Op::Return | Op::Trap))
+            .any(|insn| matches!(insn.op, Op::Address { target, .. } if texts.contains(&target)))
+    });
+    let (index, _) = arms.next()?;
+    arms.next().is_none().then_some(index)
+}
+
 // The engine event's Debug impl names Speaking's fields in one literal and passes user_id, then flags, to the
 // formatter. The handler switches on the same discriminant, and its Speaking arm reads the flags and the user id's
 // length first.
@@ -271,6 +284,8 @@ pub fn locate(image: &Image) -> Result<Speaking, String> {
     Ok(Speaking {
         handler,
         kind: (index as i64 + debug.niche) as u64,
+        muted_kind: arm_naming(image, &debug.cases, b"SpeakingWhileMuted")
+            .map(|index| (index as i64 + debug.niche) as u64),
         user_id: user_id as usize,
         flags: flags as usize,
     })
@@ -281,7 +296,12 @@ extern "C" fn seen(call: usize, event: *const u8) {
     // SAFETY: `event` is the engine event the handler was given. Its first word is the kind, and a Speaking event
     // holds the user id String, laid out as capacity, pointer and length, and the u32 flags at the located offsets.
     let (id, flags) = unsafe {
-        if event.cast::<u64>().read() != found.kind {
+        let kind = event.cast::<u64>().read();
+        if Some(kind) == found.muted_kind {
+            crate::bridge::dispatch_event("equicord:speaking-while-muted", json!({}));
+            return;
+        }
+        if kind != found.kind {
             return;
         }
         let user = event.add(found.user_id).cast::<usize>();
@@ -394,6 +414,9 @@ mod tests {
             let mut pins = Pins::open(&image, "speaking");
             pins.pin("handler", Some(Address(found.handler - image.base)));
             pins.pin("kind", Some(Id(found.kind as usize)));
+            if variable == "EQUICORD_TEST_PE" {
+                assert!(found.muted_kind.is_some_and(|kind| kind != found.kind));
+            }
             pins.pin("user_id_offset", Some(Offset(found.user_id)));
             pins.pin("flags_offset", Some(Offset(found.flags)));
         }
