@@ -37,7 +37,7 @@ interface Remote {
     prefs: Record<string, { hidden: string[]; }>;
 }
 
-const { K3, Zot, dxcoy, maws, reqon } = DeadboltDevs;
+const { K3, Zot, dxcoy, m0pu, maws, reqon } = DeadboltDevs;
 
 const team: TeamBadge[] = [
     {
@@ -95,7 +95,7 @@ const team: TeamBadge[] = [
         detail: "Helped build Deadbolt.",
         icon: "roleIcons/deadboltContributor.png",
         rarity: BadgeRarity.EPIC,
-        users: [Zot.id, "770744865675149323", dxcoy.id, maws.id],
+        users: [Zot.id, m0pu.id, dxcoy.id, maws.id],
         role: "contributor",
     },
     {

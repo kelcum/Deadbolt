@@ -6,6 +6,7 @@ pub(crate) mod collapsible_menu;
 pub mod commands;
 pub mod composer;
 pub mod context_menu;
+pub(crate) mod deadbolt_splash;
 pub mod extensions;
 pub mod frecency;
 pub mod header_bar;
