@@ -1,9 +1,11 @@
 import { sendGatewayPayload } from "@api/Gateway";
 import { DeadboltDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
+import { lastPresence } from "@utils/native";
 import definePlugin from "@utils/types";
 
 type LyricLine = { time: number; text: string; };
+type Found = { lines: LyricLine[]; drift: number; };
 type Song = Record<string, any> & { details: string; state: string; timestamps: { start: number; end?: number; }; };
 
 const MIN_UPDATE_GAP_MS = 4000;
@@ -11,6 +13,7 @@ const LYRICS_RETRY_MS = 30_000;
 const LRCLIB_API = "https://lrclib.net/api";
 const LYRICA_API = "https://lyrica.thororen.com/lyrics/";
 const MAX_DURATION_DRIFT_SECONDS = 5;
+const MAX_TRIMMED_SECONDS = 30;
 
 let presence: Record<string, any> | undefined;
 let source: Song | undefined;
@@ -32,8 +35,20 @@ const primaryArtist = (artist: string) => artist.split(/[,;] | (?:&|x|\/|feat\.?
 const stripExtras = (title: string) => title.replace(/\s*[([][^)\]]*[)\]]/g, "").replace(/\s+-\s+.*$/, "").trim() || title;
 const fitField = (text: string) => text.slice(0, 128).padEnd(2, "⠀");
 const comparable = (name: string) => name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-const isNearDuration = (found: number | null | undefined, wanted?: number) =>
-    wanted == null || found == null || Math.abs(found - wanted) <= MAX_DURATION_DRIFT_SECONDS;
+const stripCredits = (title: string) => title.replace(/\s*[([](?:feat|ft|with|prod)\b[^)\]]*[)\]]/gi, "");
+const sameName = (found: string | undefined, wanted: string) => comparable(stripCredits(found ?? "")) === comparable(stripCredits(wanted));
+const sharesArtist = (found: string | undefined, wanted: string) => {
+    const [name, other] = [comparable(found ?? ""), comparable(primaryArtist(wanted))];
+    return !!name && !!other && (name.includes(other) || other.includes(name));
+};
+
+function driftOf(found: Record<string, any>, title: string, artist: string, wanted?: number) {
+    if (wanted == null || found.duration == null) return 0;
+    const longer = found.duration - wanted;
+    if (Math.abs(longer) <= MAX_DURATION_DRIFT_SECONDS) return Math.abs(longer);
+    const trimmed = longer > 0 && longer <= MAX_TRIMMED_SECONDS && sameName(found.title ?? found.trackName, title) && sharesArtist(found.artist ?? found.artistName, artist);
+    return trimmed ? longer : Infinity;
+}
 
 function parseLrc(lrc: string) {
     const parsed: LyricLine[] = [];
@@ -52,36 +67,38 @@ async function getJson(url: string, params: Record<string, string>) {
     return response.json();
 }
 
-async function fetchExact(title: string, artist: string, album?: string, duration?: number) {
-    if (!album || duration == null) return [];
+async function fetchExact(title: string, artist: string, album?: string, duration?: number): Promise<Found | undefined> {
+    if (!album || duration == null) return;
     const exact = await getJson(`${LRCLIB_API}/get`, { track_name: title, artist_name: artist, album_name: album, duration: String(Math.round(duration)) });
-    return exact?.syncedLyrics ? parseLrc(exact.syncedLyrics) : [];
+    if (exact?.syncedLyrics) return { lines: parseLrc(exact.syncedLyrics), drift: 0 };
 }
 
-async function fetchLyrica(title: string, artist: string, _album?: string, duration?: number): Promise<LyricLine[]> {
+async function fetchLyrica(title: string, artist: string, _album?: string, duration?: number): Promise<Found | undefined> {
     const response = await getJson(LYRICA_API, { artist: primaryArtist(artist), song: stripExtras(title), timestamps: "true", fast: "true" });
     const data = response?.status === "success" ? response.data : undefined;
-    if (!data?.timed_lyrics?.length || !isNearDuration(data.duration, duration)) return [];
-    return data.timed_lyrics
-        .map((line: Record<string, any>) => ({ time: Math.round(line.start_time), text: line.text.trim() || "♪" }))
-        .sort((a: LyricLine, b: LyricLine) => a.time - b.time);
+    if (!data?.timed_lyrics?.length) return;
+    const found: LyricLine[] = data.timed_lyrics.map((line: Record<string, any>) => ({ time: Math.round(line.start_time), text: line.text.trim() || "♪" }));
+    const timed = found.filter(line => !/^(作词|作曲|编曲|制作人)\s*[:：]/.test(line.text)).sort((a, b) => a.time - b.time);
+    if (!timed.length) return;
+    if (duration == null || data.duration != null) return { lines: timed, drift: driftOf(data, title, artist, duration) };
+    if (timed[timed.length - 1].time > (duration + MAX_TRIMMED_SECONDS) * 1000) return;
+    return { lines: timed, drift: MAX_TRIMMED_SECONDS + 1 };
 }
 
-async function fetchSearch(title: string, artist: string, _album?: string, duration?: number) {
+async function fetchSearch(title: string, artist: string, _album?: string, duration?: number): Promise<Found | undefined> {
+    let best: Found | undefined;
     for (const artistName of new Set([artist, primaryArtist(artist)])) {
         for (const trackName of new Set([title, stripExtras(title)])) {
             const results = await getJson(`${LRCLIB_API}/search`, { track_name: trackName, artist_name: artistName });
-            const wanted = comparable(artistName);
-            const match = results?.find((result: Record<string, any>) => {
-                if (!result.syncedLyrics) return false;
-                if (duration != null) return result.duration != null && isNearDuration(result.duration, duration);
-                const found = comparable(result.artistName);
-                return found.includes(wanted) || wanted.includes(found);
-            });
-            if (match) return parseLrc(match.syncedLyrics);
+            for (const result of results ?? []) {
+                if (!result.syncedLyrics || (duration == null ? !sharesArtist(result.artistName, artistName) : result.duration == null)) continue;
+                const drift = driftOf(result, title, artist, duration);
+                if (drift < (best?.drift ?? Infinity)) best = { lines: parseLrc(result.syncedLyrics), drift };
+            }
+            if (best && best.drift <= MAX_DURATION_DRIFT_SECONDS) return best;
         }
     }
-    return [];
+    return best;
 }
 
 async function loadLyrics(song: Song) {
@@ -89,17 +106,21 @@ async function loadLyrics(song: Song) {
     const { start, end } = song.timestamps;
     const duration = end != null ? (end - start) / 1000 : undefined;
     let failure: unknown;
+    let best: Found | undefined;
     for (const fetchFrom of [fetchExact, fetchLyrica, fetchSearch]) {
         try {
             const found = await fetchFrom(song.details, song.state, song.assets?.large_text, duration);
             if (request !== generation) return;
-            if (!found.length) continue;
-            lines = found;
-            return sync();
+            if (found?.lines.length && found.drift < (best?.drift ?? Infinity)) best = found;
+            if (best && best.drift <= MAX_DURATION_DRIFT_SECONDS) break;
         } catch (error) {
             if (request !== generation) return;
             failure = error;
         }
+    }
+    if (best) {
+        lines = best.lines;
+        return sync();
     }
     if (failure) {
         log.warn("[LyricsPresence] Could not fetch lyrics, retrying soon.", failure);
@@ -192,6 +213,11 @@ definePlugin({
             timer = setTimeout(sync);
             return decorated;
         },
+    },
+
+    start() {
+        const current = lastPresence?.();
+        if (current?.activities?.some(isSong)) sendGatewayPayload(3, current);
     },
 
     stop() {

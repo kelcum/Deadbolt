@@ -143,6 +143,7 @@ fn on_attach() {
         host.as_ref()
             .map_or_else(|| "gateway: host image not found".to_owned(), patches::gateway::install),
     );
+    plugin_api::local_activity::listen();
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     status.push(
         host.as_ref()

@@ -27204,6 +27204,51 @@ fn deadbolt_lyrics_presence_shows_each_line_and_goes_back_when_music_stops() {
 }
 
 #[test]
+fn deadbolt_lyrics_presence_takes_lyrics_of_a_song_with_a_cut_ending() {
+    for (title, duration, takes) in [
+        ("Song", 158, true),
+        ("Song (Slowed)", 158, false),
+        ("Song", 200, false),
+        ("Song", 130, false),
+    ] {
+        let mut rig = Rig::new();
+        rig.builtin("LyricsPresence");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let frame = json!({ "op": 3, "name": "PRESENCE_UPDATE", "d": { "status": "online", "since": 0, "afk": false, "activities": [{
+            "name": "Aure", "type": 2, "details": "Song (feat. Other)", "state": "Artist, Other", "status_display_type": 1,
+            "timestamps": { "start": now - 10_000, "end": now + 139_000 }, "assets": { "large_text": "Album" },
+        }] } })
+        .to_string();
+        let key = "equicord:out:PRESENCE_UPDATE";
+        assert!(matches!(rig.before(key, &frame), Some(Verdict::Replace(_))));
+        for (id, status, body) in [
+            (1, 404, json!({})),
+            (2, 200, json!({ "status": "success", "data": { "title": title, "artist": "Artist", "duration": duration,
+                "timed_lyrics": [{ "start_time": 5000, "text": "One" }, { "start_time": 120_000, "text": "Two" }] } })),
+            (3, 200, json!([])),
+            (4, 200, json!([])),
+            (5, 200, json!([])),
+            (6, 200, json!([])),
+        ] {
+            rig.engine.handle(Task::Settled {
+                plugin: "LyricsPresence".to_owned(),
+                id,
+                json: json!({ "status": status, "headers": {}, "text": body.to_string() }).to_string(),
+            });
+        }
+        rig.pump();
+        let Some(Verdict::Replace(sent)) = rig.before(key, &frame) else {
+            panic!("the presence was not rewritten");
+        };
+        let sent = serde_json::from_str::<Value>(&sent).unwrap()["d"]["activities"][0]["details"].clone();
+        assert_eq!(sent, if takes { "One" } else { "Song (feat. Other)" }, "{title} {duration}");
+    }
+}
+
+#[test]
 fn deadbolt_command_plugins_reply_only_to_you() {
     let mut rig = Rig::new();
     plugins::natives::register_os();
