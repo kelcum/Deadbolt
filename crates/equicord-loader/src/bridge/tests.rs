@@ -16927,6 +16927,39 @@ fn saved_ban_reasons_respect_the_selected_delete_duration() {
 }
 
 #[test]
+fn keybind_editor_moves_discord_shortcuts_to_other_keys() {
+    let mut rig = Rig::new();
+    settings_model::put(
+        "plugins.KeybindEditor.discord",
+        json!({"QUICKSWITCHER_SHOW":["ctrl+j"], "SCROLL_DOWN":["j"], "TOGGLE_USERS":[], "TOGGLE_INBOX":["ctrl+p"], "TOGGLE_CHANNEL_PINS":["ctrl+i"], "MARK_SERVER_READ":["f7"]}),
+    );
+    rig.builtin("KeybindEditor");
+    let press = |rig: &mut Rig, key: &str, ctrl: bool, shift: bool, typing: bool| {
+        let event = json!({"key":key,"keyChar":null,"ctrl":ctrl,"alt":false,"shift":shift,"meta":false,"textInputFocused":typing});
+        match rig.before("equicord:keydown", &event.to_string()) {
+            Some(Verdict::Replace(next)) => {
+                let next: Value = serde_json::from_str(&next).unwrap();
+                format!("{}{}{}", if next["ctrl"] == true { "ctrl+" } else { "" }, if next["shift"] == true { "shift+" } else { "" }, next["key"].as_str().unwrap())
+            }
+            Some(Verdict::Drop) => "blocked".into(),
+            _ => "kept".into(),
+        }
+    };
+    assert_eq!(press(&mut rig, "j", true, false, true), "ctrl+k");
+    assert_eq!(press(&mut rig, "k", true, false, true), "blocked");
+    assert_eq!(press(&mut rig, "u", true, false, false), "blocked");
+    assert_eq!(press(&mut rig, "p", true, false, false), "ctrl+i");
+    assert_eq!(press(&mut rig, "i", true, false, false), "ctrl+p");
+    assert_eq!(press(&mut rig, "f7", false, false, true), "shift+escape");
+    assert_eq!(press(&mut rig, "j", false, false, true), "kept");
+    assert_eq!(press(&mut rig, "j", false, false, false), "pagedown");
+    assert_eq!(press(&mut rig, "e", true, false, true), "kept");
+    assert_eq!(press(&mut rig, "escape", false, false, false), "kept");
+    rig.disable("KeybindEditor");
+    assert_eq!(press(&mut rig, "k", true, false, true), "kept");
+}
+
+#[test]
 fn no_f1_only_consumes_plain_help_while_enabled() {
     let mut rig = Rig::new();
     rig.builtin("NoF1");
