@@ -5,6 +5,12 @@ import { addMentionAccessory } from "@utils/mentionAccessory";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
+    mentionsBelow: {
+        type: OptionType.BOOLEAN,
+        default: false,
+        description: "List tagged people and roles in their role color below the message.",
+        onChange: () => refreshMessageAccessories(),
+    },
     chatMentions: {
         type: OptionType.BOOLEAN,
         default: true,
