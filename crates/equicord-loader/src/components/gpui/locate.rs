@@ -2913,7 +2913,6 @@ pub fn switch_calls(image: &Image, basics: &Basics) -> Result<SwitchCalls, Strin
             Ok,
         )
         .named("tier trial switch")?;
-        // Another switch with the same label setter and a description takes the place of the live reload one.
         let own = change(&trial).ok_or(missing)?;
         let mut others: Vec<_> = image
             .callers(trial[0])

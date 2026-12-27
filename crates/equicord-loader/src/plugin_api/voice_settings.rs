@@ -254,13 +254,13 @@ fn locate_readers(image: &Image) -> Result<Vec<usize>, String> {
         b"VOICE_ACTIVITYPUSH_TO_TALKautomatic_gain_control".as_slice(),
         b"PUSH_TO_TALKVOICE_ACTIVITY",
     ]
-        .into_iter()
-        .flat_map(|modes| functions_referencing(image, modes))
-        .filter(|&function| {
-            let code = code(image, function);
-            reads_push_to_talk(&code) && processing_offset(image, &code).is_some()
-        })
-        .collect();
+    .into_iter()
+    .flat_map(|modes| functions_referencing(image, modes))
+    .filter(|&function| {
+        let code = code(image, function);
+        reads_push_to_talk(&code) && processing_offset(image, &code).is_some()
+    })
+    .collect();
     match readers.len() {
         2 => Ok(readers),
         found => Err(format!("{found} functions describe the voice settings, expected 2")),
