@@ -7,7 +7,7 @@ use iced_x86::{Instruction, Mnemonic, OpKind, Register};
 use serde_json::{Map, Value, json};
 
 use crate::patches::locate::{functions_referencing, x86_code};
-use crate::patches::volume_booster::locate_volume_booster;
+use crate::patches::volume_booster::amp_to_perceptual;
 use crate::patches::{alt_krisp_switch, gateway};
 use crate::plugin_api::{notifications, self_voice};
 use crate::plugins::natives;
@@ -214,7 +214,7 @@ fn locate_users(image: &Image) -> Result<Users, String> {
             .filter(|&function| calling(image, function).len() > 1),
         "user volume getter",
     )?;
-    let to_perceptual = locate_volume_booster(image)?.amp_to_perceptual_f32;
+    let to_perceptual = amp_to_perceptual(image)?;
     let converts = calling(image, get_volume).into_iter().any(|function| {
         calls(image, function)
             .windows(2)

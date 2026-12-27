@@ -2,6 +2,7 @@
 use std::sync::Mutex;
 #[cfg(target_arch = "x86_64")]
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 use iced_x86::MemorySize;
 #[cfg(target_arch = "x86_64")]
@@ -28,6 +29,15 @@ pub struct VolumeBoosterTargets {
 }
 
 const LOAD_BYTES: usize = 15;
+
+static AMP_TO_PERCEPTUAL: OnceLock<usize> = OnceLock::new();
+
+pub fn amp_to_perceptual(image: &Image) -> Result<usize, String> {
+    AMP_TO_PERCEPTUAL
+        .get()
+        .copied()
+        .map_or_else(|| locate_volume_booster(image).map(|targets| targets.amp_to_perceptual_f32), Ok)
+}
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn load_code(image: &Image, site: usize) -> Result<&[u8], String> {
@@ -274,6 +284,7 @@ pub fn install(image: &Image) -> String {
                 patches.push((site + decoder.get_constant_offsets(&ins).displacement_offset(), disp));
             }
         }
+        let _ = AMP_TO_PERCEPTUAL.set(targets.amp_to_perceptual_f32);
         for (at, disp) in patches {
             // SAFETY: points a 200.0 load's rip displacement at our cell, which holds the same 200.0.
             if !unsafe { crate::utils::sys::write_code(at, &disp.to_le_bytes()) } {

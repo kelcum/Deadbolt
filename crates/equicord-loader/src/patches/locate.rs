@@ -40,6 +40,34 @@ pub(crate) fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<us
         .collect()
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn pe_guard_dispatch_slot(image: &Image) -> Option<usize> {
+    // Windows replaces the default JMP RAX target when it loads a CFG image.
+    // The PE32+ load-config directory still names the dispatch pointer slot.
+    let u32_at = |at| {
+        image
+            .read(at, 4)
+            .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
+    };
+    let pe = image.base.checked_add(u32_at(image.base + 0x3c)? as usize)?;
+    if image.read(pe, 4)? != b"PE\0\0" || image.read(pe + 24, 2)? != [0x0b, 0x02] {
+        return None;
+    }
+    let directory = pe + 24 + 112 + 10 * 8;
+    let rva = u32_at(directory)? as usize;
+    if rva == 0 || u32_at(directory + 4)? < 0x80 {
+        return None;
+    }
+    let config = image.base.checked_add(rva)?;
+    if u32_at(config)? < 0x80 {
+        return None;
+    }
+    let pointer = image.read(config + 0x78, 8)?;
+    let slot = usize::from_le_bytes(pointer.try_into().ok()?);
+    image.read(slot, 8)?;
+    Some(slot)
+}
+
 pub(crate) fn x86_code(image: &Image, start: usize, end: usize) -> Vec<Instruction> {
     let Some(bytes) = end.checked_sub(start).and_then(|len| image.read(start, len)) else {
         return Vec::new();
