@@ -20244,6 +20244,7 @@ fn batch12_questify_randomvoice_equitweaks_irc_affinity_and_declutter_plugins() 
 #[test]
 fn full_vc_pfp_registers_native_tile_styles() {
     let mut rig = Rig::new();
+    crate::api::state::reset();
     rig.builtin("FullVCPFP");
     let styles = crate::api::styles::list_styles();
     let style = styles
@@ -20253,9 +20254,41 @@ fn full_vc_pfp_registers_native_tile_styles() {
         .find(|s| s["owner"] == "FullVCPFP")
         .unwrap();
     let css = style["css"].as_str().unwrap();
-    assert!(css.contains("#call-tile-avatar-*") && css.contains("#tile-avatar-leaf::image"));
-    let issues = crate::components::gpui::surface_css::diagnostics(css);
+    assert!(css.is_empty(), "{css}");
+    let css = || {
+        crate::api::styles::list_styles()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["owner"] == "FullVCPFP")
+            .map(|s| s["css"].as_str().unwrap().to_owned())
+            .unwrap()
+    };
+    use crate::api::state;
+    state::ingest("READY", r#"{"user":{"id":"10","username":"me","avatar":"mine"}}"#);
+    for vs in [
+        json!({"user_id":"10","guild_id":"1","channel_id":"20"}),
+        json!({"user_id":"11","guild_id":"1","channel_id":"20","member":{"avatar":"a_server","user":{"id":"11","username":"b","avatar":"b"}}}),
+        json!({"user_id":"12","guild_id":"1","channel_id":"21"}),
+    ] {
+        state::ingest("VOICE_STATE_UPDATE", &vs.to_string());
+        rig.after("VOICE_STATE_UPDATE", &vs.to_string());
+    }
+    let sheet = css();
+    assert!(sheet.contains(r#"#call-tile-avatar[data-native-key="10"], #call-tile-avatar-10 {"#), "{sheet}");
+    assert!(sheet.contains("/avatars/10/mine.png?size=1024"), "{sheet}");
+    assert!(sheet.contains("/guilds/1/users/11/avatars/a_server.png?size=1024"), "{sheet}");
+    assert!(!sheet.contains("call-tile-avatar-12"), "{sheet}");
+    let issues = crate::components::gpui::surface_css::diagnostics(&sheet);
     assert!(issues.is_empty(), "{issues:?}");
+    rig.after("equicord:speaking", r#"{"userId":"11","speakingFlags":1}"#);
+    assert!(css().contains("a_server.gif"));
+    rig.after("equicord:speaking", r#"{"userId":"11","speakingFlags":0}"#);
+    assert!(!css().contains("a_server.gif"));
+    let left = r#"{"user_id":"11","guild_id":"1","channel_id":null}"#;
+    state::ingest("VOICE_STATE_UPDATE", left);
+    rig.after("VOICE_STATE_UPDATE", left);
+    assert!(!css().contains("call-tile-avatar-11"));
     rig.disable("FullVCPFP");
     assert!(!crate::api::styles::list_styles().to_string().contains("full-vc-pfp"));
 }

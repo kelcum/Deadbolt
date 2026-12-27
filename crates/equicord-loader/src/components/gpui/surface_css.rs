@@ -2181,6 +2181,31 @@ fn native_key_selects_only_the_requested_dm_row() {
 }
 
 #[test]
+fn a_call_tile_avatar_takes_the_picture_of_its_own_user() {
+    let sheet = compile(
+        r#"#call-tile-avatar[data-native-key="5"], #call-tile-avatar-5 { border-radius: 0px; content: url("https://a.test/a.png?size=1024"); object-fit: contain; }"#,
+    );
+    let matches = |id: &str, key| {
+        sheet
+            .rules
+            .iter()
+            .filter(|rule| {
+                let state = State {
+                    native_key: key,
+                    ..State::default()
+                };
+                rule.selector.matches(id, &Variables::new(), state, &[])
+            })
+            .count()
+    };
+    assert_eq!(matches("call-tile-avatar", Some(5)), 1);
+    assert_eq!(matches("call-tile-avatar-5", None), 1);
+    assert_eq!(matches("call-tile-avatar", Some(6)), 0);
+    assert_eq!(matches("call-tile-avatar", None), 0);
+    assert_eq!(matches("call-tile-avatar-56", None), 0);
+}
+
+#[test]
 fn attribute_rules_use_live_values_specificity_and_importance() {
     let rules = compile(
         r#"

@@ -463,7 +463,7 @@ unsafe extern "C-unwind" fn div_layout(window: usize, id: *const u8, captures: *
                             );
                         }
                         if surface_css::has_pictures() {
-                            super::surface_picture::add(div.cast(), sites.div_field, name, app);
+                            super::surface_picture::add(div.cast(), sites.div_field, name, key, app);
                         }
                     });
                 }
