@@ -4,6 +4,8 @@ on:
         branches: [main]
         paths:
             - src/plugins/_api/badges/requested/**
+            - src/plugins/_api/badges/*.css
+            - src/components/settings/tabs/vencord/BadgeRequestCard.css
             - scripts/renderPhoenixBadges.py
             - .github/workflows/phoenix-badges.yml
     schedule:
@@ -22,7 +24,7 @@ jobs:
         name: Draw badges for Phoenix
         if: github.repository == 'kelcum/Deadbolt'
         runs-on: ubuntu-latest
-        timeout-minutes: 10
+        timeout-minutes: 20
 
         steps:
             - name: Checkout repository
@@ -31,7 +33,7 @@ jobs:
             - name: Draw badges
               run: |
                   python3 -m venv "$RUNNER_TEMP/venv"
-                  "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow
+                  "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow playwright
                   "$RUNNER_TEMP/venv/bin/python" scripts/renderPhoenixBadges.py src/plugins/_api/badges/requested "$RUNNER_TEMP/out"
 
             - name: Publish
