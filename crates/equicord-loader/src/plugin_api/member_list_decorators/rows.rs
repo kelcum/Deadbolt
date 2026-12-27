@@ -255,7 +255,7 @@ fn member_item_id(index: usize) -> Option<&'static str> {
     IDS.get(index, || format!("equicord-member-{index}"))
 }
 
-fn dm_item(g: &Gpui, index: usize, decoration: &Decoration) -> Div {
+fn dm_item(g: &Gpui, channel: u64, index: usize, decoration: &Decoration) -> Div {
     let mut item = g.style(g.flex(g.div()), |style| {
         style.flex_shrink(0.0);
         style.put(style.layout.align_items, 4u8);
@@ -288,12 +288,14 @@ fn dm_item(g: &Gpui, index: usize, decoration: &Decoration) -> Div {
         && let Some(id) = member_item_id(index)
     {
         let tooltip = decoration.tooltip.as_deref().unwrap_or_default();
-        let click = decoration.click.as_deref().unwrap_or_default();
+        let click = decoration.click.clone().unwrap_or_else(|| channel.to_string());
         item = g.child(
             item,
-            g.cover_button_owned(id, click, tooltip, 0, |click| {
+            g.cover_button_owned(id, &click, tooltip, 0, |click| {
                 if click.starts_with('{') {
                     clicked(click);
+                } else if let Ok(channel) = click.parse() {
+                    crate::patches::open_channel::open_dm(channel);
                 }
             }),
         );
@@ -318,7 +320,7 @@ extern "C" fn eq_dm_name_post(out: *mut [u64; 4], channel: u64, app: *mut c_void
         let mut line = g.push_any(line, unsafe { out.read() });
         for (index, decoration) in decorations.iter().enumerate() {
             if !decoration.below_name {
-                line = g.child(line, dm_item(&g, index, decoration));
+                line = g.child(line, dm_item(&g, channel, index, decoration));
             }
         }
         if decorations.iter().any(|item| item.below_name) {
@@ -329,7 +331,7 @@ extern "C" fn eq_dm_name_post(out: *mut [u64; 4], channel: u64, app: *mut c_void
             line = g.child(column, line);
             for (index, decoration) in decorations.iter().enumerate() {
                 if decoration.below_name {
-                    line = g.child(line, dm_item(&g, index, decoration));
+                    line = g.child(line, dm_item(&g, channel, index, decoration));
                 }
             }
         }
