@@ -243,6 +243,8 @@ fn on_attach() {
     if let Some(host) = &host {
         #[cfg(windows)]
         status.push(patches::text_gamma::install(host));
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        status.push(components::emoji_glyphs::install(host));
         status.push(patches::disable_call_idle::install(host));
         status.push(patches::vc_double_click::install(host));
         status.push(patches::unlimited_accounts::install(host));

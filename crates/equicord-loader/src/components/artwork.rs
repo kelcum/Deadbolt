@@ -403,6 +403,11 @@ pub fn install(image: &Image) -> String {
     status
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub fn allocator() -> usize {
+    ALLOCATE.load(Ordering::Acquire)
+}
+
 pub fn ready(allocator: usize) {
     ALLOCATE.store(allocator, Ordering::Release);
 }
