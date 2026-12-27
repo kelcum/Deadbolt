@@ -1564,7 +1564,7 @@ fn prepare_controls(image: &Image) -> Result<(), String> {
     if let Err(err) = menu_label::install(basics.div_child_text) {
         crate::log(&format!("menu label colors off: {err}"));
     }
-    match prepare_hover(image, basics.text_block, basics.div_new) {
+    match prepare_hover(image, basics.text_owner, basics.div_new) {
         Ok((default, offset, behaviour, scroll, size, group, insertion)) => {
             let _ = HOVER.set((default, offset, behaviour, scroll, size));
             #[cfg(any(
@@ -3350,24 +3350,25 @@ impl Gpui {
     }
 
     pub fn text_block(&self, title: SharedString, subtitle: SharedString) -> Div {
-        if !cfg!(windows) {
+        let text_block = BASICS.get().unwrap().text_block;
+        let Some(text_block) = text_block.filter(|_| cfg!(windows)) else {
             let mut block = self.stack(4.0);
             block = self.child(block, self.text_shared(title, 16.0, 700.0, [0.0, 0.0, 1.0, 1.0]));
             block = self.child(block, self.text_shared(subtitle, 13.0, 0.0, [0.0, 0.0, 0.72, 1.0]));
             return block;
-        }
+        };
         let mut out = Div([0u8; 0x88]);
         // SAFETY: text_block(sret, *const SharedString, *const SharedString).
         unsafe {
             #[cfg(not(target_arch = "aarch64"))]
             {
                 let f: extern "C" fn(*mut u8, *const SharedString, *const SharedString) -> *mut u8 =
-                    transmute(BASICS.get().unwrap().text_block);
+                    transmute(text_block);
                 f(out.0.as_mut_ptr(), &title, &subtitle);
             }
             #[cfg(target_arch = "aarch64")]
             arm64::call_sret(
-                BASICS.get().unwrap().text_block,
+                text_block,
                 out.0.as_mut_ptr(),
                 [
                     &title as *const SharedString as usize,
@@ -3528,7 +3529,7 @@ mod tests {
             };
             let basics = locate::basics(&image).unwrap();
             let (default, style, behaviour, scroll, size, group, _) =
-                prepare_hover(&image, basics.text_block, basics.div_new).unwrap();
+                prepare_hover(&image, basics.text_owner, basics.div_new).unwrap();
             let (group, group_hover) = group.unwrap();
             let mut fields = [style, behaviour, scroll.unwrap(), group, group_hover];
             fields.sort_unstable();

@@ -541,8 +541,10 @@ mod native {
             .ok_or("Send click guard not unique")?;
         arguments::forwards(image, send, if image.arm64 { 4 } else { 5 })
             .map_err(|err| err.describe("Send renderer"))?;
-        let (_, calls) = locate::settings_row_calls(image)?;
-        let mut child = *calls.last().ok_or("Settings row builders missing")?;
+        let mut child = match locate::settings_row_calls(image) {
+            Ok((_, calls)) => *calls.last().ok_or("Settings row builders missing")?,
+            Err(_) => locate::basics(image)?.div_child,
+        };
         if image.arm64
             && let Some(code) = arm64_code(image, child, child + 12)
             && let [(_, _, first), (_, _, second), (_, _, third)] = code[..]

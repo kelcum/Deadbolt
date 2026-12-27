@@ -121,7 +121,8 @@ pub struct Basics {
     pub div_flex: usize,
     pub flex_col: usize,
     pub style_mut: usize,
-    pub text_block: usize,
+    pub text_block: Option<usize>,
+    pub text_owner: usize,
     pub div_child: usize,
     pub div_child_button: usize,
     pub div_child_text: usize,
@@ -1148,7 +1149,10 @@ pub(crate) fn settings_row_calls(image: &Image) -> Result<(usize, Vec<usize>), S
 
 pub(crate) fn basics(image: &Image) -> Result<Basics, String> {
     let sign_in = anchor(image, b"phoenix-updates-sign-in")?;
-    let (row, calls) = settings_row_calls(image)?;
+    let (row, calls) = match settings_row_calls(image) {
+        Ok(found) => found,
+        Err(row) => return arena_basics(image).map_err(|arena| format!("{row}; {arena}")),
+    };
     let [
         div_new,
         _,
@@ -1245,11 +1249,113 @@ pub(crate) fn basics(image: &Image) -> Result<Basics, String> {
             .ok_or("Div column builder missing")?
     };
 
-    let calls = direct_calls(image, *div_child, 0x80, true)?;
+    let (into_any, push, children, div_child_text) = child_storage(image, *div_child)?;
+
+    Ok(Basics {
+        sign_in,
+        div_new: *div_new,
+        location,
+        div_flex: *div_flex,
+        flex_col,
+        style_mut,
+        text_block: Some(*text_block),
+        text_owner: *text_block,
+        div_child: *div_child,
+        div_child_button: *div_child_button,
+        div_child_text,
+        into_any,
+        push,
+        children,
+    })
+}
+
+fn arena_basics(image: &Image) -> Result<Basics, String> {
+    let add = anchor(image, b"favorites-empty-state-add")?;
+    let (page, end) = image
+        .function_bounds(add)
+        .ok_or("empty favorites page has no unwind info")?;
+    let calls = direct_calls(image, page, end - page, true)?;
+    let [div_new, div_flex, flex_col, setters @ ..] = calls.as_slice() else {
+        return Err("empty favorites Div builders missing".to_owned());
+    };
+    let formed = argument_after_output(image, 0)?;
+    let location = flow::walk(image, page, add, |insn, state| {
+        if callee(image, insn) == Some(*div_new) {
+            return ControlFlow::Break(match state.value(formed) {
+                Value::Address(location) => Some(location),
+                _ => None,
+            });
+        }
+        ControlFlow::Continue(())
+    })
+    .flatten()
+    .ok_or("empty favorites Div source location missing")?;
+    let holds_div = |function: usize| immediate(image, function, 2) == Ok(size_of::<super::Div>());
+    let fields = Layout::fields(image, anchor(image, b"StyleRefinement")?)?;
+    for (setter, name) in [(*div_flex, "display"), (*flex_col, "flex_direction")] {
+        let field = *fields
+            .get(name.as_bytes())
+            .ok_or_else(|| format!("{name} missing"))?;
+        let (start, end) = image.function_bounds(setter).ok_or("Div setter has no unwind info")?;
+        flow::walk(image, start, end, |insn, state| {
+            if let Op::Store { mem, size: 1, src, .. } = insn.op
+                && mem.accessed() == field as i64
+                && state.operand(src) == Value::Constant(1)
+            {
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        })
+        .filter(|()| holds_div(setter))
+        .ok_or_else(|| format!("empty favorites Div does not set {name}"))?;
+    }
+    let style_mut = setters
+        .iter()
+        .filter_map(|&setter| direct_calls(image, setter, 0x60, true).ok()?.first().copied())
+        .find(|&access| super::surface_resolver::div_style_access(image, access).is_some())
+        .ok_or("empty favorites style accessor missing")?;
+    let (div_child, (into_any, push, children, div_child_text)) = setters
+        .iter()
+        .filter(|&&call| {
+            holds_div(call)
+                && direct_calls(image, call, 0x80, true).is_ok_and(|inner| inner.first().is_some_and(|&any| holds_div(any)))
+        })
+        .find_map(|&call| Some((call, child_storage(image, call).ok()?)))
+        .ok_or("empty favorites Div child builder missing")?;
+
+    let sign_in = anchor(image, b"go-live-screen-access-settings")?;
+    let button = direct_calls(image, sign_in, 0x100, true)?;
+    let div_child_button = button
+        .iter()
+        .position(|&call| callback_layout(image, call).is_ok())
+        .and_then(|click| button.get(click + 1).copied())
+        .filter(|&child| holds_div(child))
+        .ok_or("screen access button parent missing")?;
+
+    Ok(Basics {
+        sign_in,
+        div_new: *div_new,
+        location,
+        div_flex: *div_flex,
+        flex_col: *flex_col,
+        style_mut,
+        text_block: None,
+        text_owner: page,
+        div_child,
+        div_child_button,
+        div_child_text,
+        into_any,
+        push,
+        children,
+    })
+}
+
+fn child_storage(image: &Image, div_child: usize) -> Result<(usize, usize, usize, usize), String> {
+    let calls = direct_calls(image, div_child, 0x80, true)?;
     let [into_any, push, ..] = calls.as_slice() else {
         return Err("native Div child storage missing".to_owned());
     };
-    let children = flow::walk(image, *div_child, *div_child + 0x80, |insn, state| {
+    let children = flow::walk(image, div_child, div_child + 0x80, |insn, state| {
         if callee(image, insn) != Some(*push) {
             return ControlFlow::Continue(());
         }
@@ -1263,7 +1369,7 @@ pub(crate) fn basics(image: &Image) -> Result<Basics, String> {
     let mut texts: Vec<usize> = super::modal::callers(image, *push)
         .into_iter()
         .filter_map(|site| image.function_start(site))
-        .filter(|function| function != div_child)
+        .filter(|&function| function != div_child)
         .collect();
     texts.sort_unstable();
     texts.dedup();
@@ -1298,21 +1404,7 @@ pub(crate) fn basics(image: &Image) -> Result<Basics, String> {
         ));
     };
 
-    Ok(Basics {
-        sign_in,
-        div_new: *div_new,
-        location,
-        div_flex: *div_flex,
-        flex_col,
-        style_mut,
-        text_block: *text_block,
-        div_child: *div_child,
-        div_child_button: *div_child_button,
-        div_child_text,
-        into_any: *into_any,
-        push: *push,
-        children,
-    })
+    Ok((*into_any, *push, children, div_child_text))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -3498,7 +3590,6 @@ mod tests {
             ("div_flex", basics.div_flex),
             ("flex_col", basics.flex_col),
             ("style_mut", basics.style_mut),
-            ("text_block", basics.text_block),
             ("div_child", basics.div_child),
             ("into_any", basics.into_any),
             ("div_child_button", basics.div_child_button),
@@ -3516,6 +3607,24 @@ mod tests {
         ] {
             pins.address(name, at);
         }
+        if basics.text_block.is_some() {
+            let arena = arena_basics(&image).unwrap();
+            let shared = |found: &Basics| {
+                [
+                    found.div_new,
+                    found.div_flex,
+                    found.flex_col,
+                    found.style_mut,
+                    found.div_child,
+                    found.div_child_text,
+                    found.into_any,
+                    found.push,
+                    found.children,
+                ]
+            };
+            assert_eq!(shared(&arena), shared(&basics));
+        }
+        pins.pin("text_block", basics.text_block.map(|at| Address(at - image.base)));
         for (name, offset) in [
             ("widgets.children_offset", basics.children),
             ("widgets.switch_change_offset", builders.switch_change),
