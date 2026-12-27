@@ -29130,3 +29130,35 @@ fn deadbolt_mention_recent_first_and_reduced_motion_plus() {
     crate::plugin_api::extensions::clear_active_channel();
     crate::api::state::reset();
 }
+
+#[test]
+fn strike_plate_previews_applies_and_restores() {
+    use crate::api::state;
+
+    let mut rig = Rig::new();
+    state::reset();
+    rig.builtin("StrikePlate");
+    let sheet = || {
+        crate::api::styles::list_styles()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["owner"] == "StrikePlate")
+            .map(|s| s["css"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(sheet(), None);
+    for (action, shown) in [("preview", true), ("cancel", false), ("apply", true), ("restore", false), ("apply", true)] {
+        rig.ui_action("StrikePlate", "look", action, None);
+        assert_eq!(sheet().is_some(), shown, "{action}");
+        assert!(rig.render_ui("StrikePlate", "look").is_some());
+    }
+    let issues = crate::components::gpui::surface_css::diagnostics(&sheet().unwrap());
+    assert!(issues.is_empty(), "{issues:?}");
+    state::ingest("GUILD_CREATE", r#"{"id":"1","name":"g","channels":[{"id":"20","type":0,"name":"c"}]}"#);
+    rig.after("equicord:channel-select", r#"{"channelId":"20","guildId":"1"}"#);
+    let issues = crate::components::gpui::surface_css::diagnostics(&sheet().unwrap());
+    assert!(issues.is_empty(), "{issues:?}");
+    rig.disable("StrikePlate");
+    assert_eq!(sheet(), None);
+    state::reset();
+}
