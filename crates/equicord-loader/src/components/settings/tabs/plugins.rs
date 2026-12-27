@@ -1766,6 +1766,15 @@ pub(crate) fn render_extension_node_at(
             if let Some(tooltip) = node["tooltip"].as_str().filter(|s| !s.is_empty())
                 && let Some(place) = next()
             {
+                let colors: Vec<_> = node["tooltipColors"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|color| crate::components::plugin_modal::hex_to_hsla(color.as_str()?))
+                    .collect();
+                if slot == "message_decoration" && !colors.is_empty() {
+                    return crate::plugin_api::badges::hover_card::wrap(g, place, image, size, tooltip, &colors);
+                }
                 g.slot_glyph_button_owned(place, "", tooltip, image, size, 0.0, None, |_| {})
             } else {
                 image

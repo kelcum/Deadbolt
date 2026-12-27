@@ -27162,6 +27162,29 @@ fn deadbolt_team_badges_come_before_custom_badges_and_hidden_ones_stay_hidden() 
             "Mine"
         ]
     );
+    assert_eq!(
+        icons[0]["tooltipColors"],
+        json!(["#e9eef4", "#a7b1bd", "#ffffff", "#c3ccd6"])
+    );
+
+    crate::api::state::ingest("READY", &json!({ "user": { "id": user, "username": "k3" } }).to_string());
+    let order = || -> Vec<String> {
+        crate::plugin_api::badges::for_profile(user, "")
+            .iter()
+            .map(|badge| badge.text("id").unwrap().to_owned())
+            .collect()
+    };
+    let page = rig.render_ui("DeadboltBadges", "arrange").unwrap().to_string();
+    assert!(page.contains("NOCT Creator") && page.contains("Hidden") && page.contains("The Owner"), "{page}");
+    rig.ui_action("DeadboltBadges", "arrange", "down|deadbolt_creator_badge", None);
+    rig.ui_action("DeadboltBadges", "arrange", "down|deadbolt_creator_badge", None);
+    rig.pump();
+    assert_eq!(order(), ["vitra_creator_badge", "deadbolt_creator_badge", "requested_aa"]);
+    crate::plugin_api::badges::arrange(&json!({ "userId": user, "order": ["requested_aa"], "hidden": ["vitra_creator_badge"] }));
+    assert_eq!(order(), ["requested_aa", "deadbolt_creator_badge"]);
+    crate::plugin_api::badges::arrange(&json!({ "userId": "7", "order": [], "hidden": ["requested_aa"] }));
+    assert_eq!(order().len(), 3);
+    crate::plugin_api::badges::arrange(&Value::Null);
 }
 
 #[test]

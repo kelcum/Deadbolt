@@ -8,6 +8,7 @@ export interface CustomBadge {
     name: string;
     shared?: string[];
     pair?: string;
+    colors?: string[];
 }
 
 export const loadCustomBadges = async () => (await DataStore.get<{ custom: CustomBadge[]; }>(BADGE_CACHE_KEY))?.custom ?? [];
