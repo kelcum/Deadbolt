@@ -925,6 +925,7 @@ declare namespace Equicord {
         /** Your own self mute and self deafen settings, null before Phoenix has a voice client. `equicord.gateway.on`
          * gets `equicord:self-voice-state` with the same object when either changes. */
         selfVoiceState?(): { mute: boolean; deaf: boolean } | null;
+        disableVoiceProcessing?(echo: boolean, noise: boolean, gain: boolean): boolean;
         /** Toggles self mute or self deafen the way Phoenix's keybinds do. False when it can't. */
         toggleSelfMute?(): boolean;
         toggleSelfDeaf?(): boolean;

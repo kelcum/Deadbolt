@@ -67,6 +67,14 @@ static ASSETS: &[(&str, &[u8])] = &[
         GAME_CONTROLLER_SLASH,
         include_bytes!("../assets/game-controller-slash.svg"),
     ),
+    (
+        crate::plugin_api::deadbolt_splash::CREST,
+        include_bytes!("../assets/deadbolt-splash-crest.gif"),
+    ),
+    (
+        crate::plugin_api::deadbolt_splash::BACKGROUND,
+        include_bytes!("../assets/deadbolt-splash-background.png"),
+    ),
     platform_icon!("desktop"),
     platform_icon!("web"),
     platform_icon!("mobile"),
