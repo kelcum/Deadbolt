@@ -621,7 +621,17 @@ fn record_guild(state: &mut ClientState, guild: &Value, self_member: Option<Valu
     }
     if let Some(states) = guild.get("voice_states").and_then(Value::as_array) {
         for vs in states {
-            record_voice_state(state, vs, Some(gid));
+            let member = guild["members"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|member| vs["user_id"].is_string() && member["user"]["id"] == vs["user_id"])
+                .filter(|_| vs["member"].is_null());
+            let mut vs = vs.clone();
+            if let Some(member) = member {
+                vs["member"] = member.clone();
+            }
+            record_voice_state(state, &vs, Some(gid));
         }
     }
     if let Some(presences) = guild.get("presences").and_then(Value::as_array) {
@@ -781,6 +791,15 @@ fn record_voice_state(state: &mut ClientState, vs: &Value, guild_id: Option<&str
                 .or_else(|| previous.as_ref()?["member"]["roles"].as_array())
             {
                 entry["member"]["roles"] = Value::Array(roles.clone());
+            }
+            let member = Some(&vs["member"])
+                .filter(|member| member.is_object())
+                .or_else(|| previous.as_ref()?.get("member"));
+            if let Some(avatar) = member.and_then(|member| member["avatar"].as_str()) {
+                entry["member"]["avatar"] = avatar.into();
+            }
+            if vs["suppress"] == true {
+                entry["suppress"] = true.into();
             }
         }
         state

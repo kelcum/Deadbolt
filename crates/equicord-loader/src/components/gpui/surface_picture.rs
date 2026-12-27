@@ -4,7 +4,7 @@ use super::surface_css::{self, State};
 use super::surface_style::Value;
 use super::{Div, Gpui, locate, render_with_app, surface_layers, surface_refs};
 
-pub(super) unsafe fn add(div: *mut Div, div_field: usize, id: &str, app: usize) {
+pub(super) unsafe fn add(div: *mut Div, div_field: usize, id: &str, key: Option<u64>, app: usize) {
     // SAFETY: the caller owns the live Div and located its Interactivity.
     let identity = unsafe { div.cast::<u8>().add(div_field).cast::<usize>().read_unaligned() };
     let mut background = None;
@@ -12,7 +12,11 @@ pub(super) unsafe fn add(div: *mut Div, div_field: usize, id: &str, app: usize) 
     let mut text = None;
     let mut cover = true;
     let mut radius = 0.0;
-    surface_css::apply(identity, id, State::default(), |property, value| {
+    let state = State {
+        native_key: key,
+        ..State::default()
+    };
+    surface_css::apply(identity, id, state, |property, value| {
         match (property, value) {
             ("background-image" | "background", Value::Picture(picture)) => background = picture,
             ("content", Value::Picture(picture)) => {

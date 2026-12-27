@@ -2607,7 +2607,12 @@ impl Gpui {
             style.put(style.layout.position, 1u8);
             style.px::<4>(style.layout.inset, 0.0);
         };
-        let image = self.style(self.sized_raster(asset, full, radius, cover, None), |style| {
+        let animation_id = asset.contains(".gif").then(|| {
+            let mut hasher = std::hash::DefaultHasher::new();
+            std::hash::Hash::hash(asset, &mut hasher);
+            std::hash::Hasher::finish(&hasher)
+        });
+        let image = self.style(self.sized_raster(asset, full, radius, cover, animation_id), |style| {
             fill(&style)
         });
         let Some(tint) = tint else { return image };
