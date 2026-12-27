@@ -54,14 +54,14 @@ pub(super) unsafe fn rendered_views(window: usize) -> Option<Box<[u64]>> {
     unsafe { request.rendered_views(window) }
 }
 
-struct FrameRequest {
-    entry: usize,
+pub(super) struct FrameRequest {
+    pub(super) entry: usize,
     view_count: usize,
     reduce_motion: Option<usize>,
 }
 
 impl FrameRequest {
-    fn locate(image: &Image) -> Result<Self, &'static str> {
+    pub(super) fn locate(image: &Image) -> Result<Self, &'static str> {
         // AnimationElement's layout references both checked operations in
         // animation.rs. Its no-FPS-cap branch requests a frame for the current view.
         let owners = |column| {

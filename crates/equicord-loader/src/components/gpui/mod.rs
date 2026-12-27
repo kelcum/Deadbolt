@@ -3,6 +3,8 @@
     all(target_os = "macos", target_arch = "x86_64")
 ))]
 mod badge_directory;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod image_frames;
 mod intern;
 pub(crate) mod locate;
 pub(crate) mod menu_label;
@@ -1592,6 +1594,11 @@ fn prepare_controls(image: &Image) -> Result<(), String> {
     match prepare_dismiss(image, basics.into_any) {
         Ok(dismiss) => {
             let _ = DISMISS.set(dismiss);
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            crate::log(&match image_frames::install(image, dismiss.3) {
+                Ok(sites) => format!("moving images: redraws paced at {sites} sites"),
+                Err(err) => format!("moving images: redraws not paced, {err}"),
+            });
         }
         Err(err) => crate::log(&format!("settings: dropdown outside clicks and scrolling off: {err}")),
     }
@@ -2579,14 +2586,23 @@ impl Gpui {
     }
 
     pub fn moving_image(&self, asset: &str, size: f32, radius: f32) -> Div {
-        self.raster(asset, [size; 2], radius, false, moves(asset))
+        let id = moves(asset);
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if id.is_some() {
+            image_frames::drawn(image_frames::pace(asset));
+        }
+        self.raster(asset, [size; 2], radius, false, id)
     }
 
     pub fn animated_cover_image(&self, asset: &str, size: f32, radius: f32, id: u64) -> Div {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        image_frames::drawn(image_frames::Pace::Native);
         self.raster(asset, [size; 2], radius, true, Some(id))
     }
 
     pub(crate) fn animated_cover(&self, asset: &str, width: f32, height: f32, radius: f32, id: u64) -> Div {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        image_frames::drawn(image_frames::Pace::Native);
         self.raster(asset, [width, height], radius, true, Some(id))
     }
 
@@ -2595,6 +2611,8 @@ impl Gpui {
     }
 
     pub(crate) fn animated_cover_fill_width(&self, asset: &str, height: f32, radius: f32, id: u64) -> Div {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        image_frames::drawn(image_frames::Pace::Native);
         let width = (u64::from(1.0f32.to_bits()) << 32) | 2;
         let height = u64::from((height * zoom()).to_bits()) << 32;
         self.sized_raster(asset, [width, height], radius, true, Some(id))
@@ -2610,6 +2628,7 @@ impl Gpui {
         let animation_id = asset.contains(".gif").then(|| {
             let mut hasher = std::hash::DefaultHasher::new();
             std::hash::Hash::hash(asset, &mut hasher);
+            image_frames::drawn(image_frames::Pace::Native);
             std::hash::Hasher::finish(&hasher)
         });
         let image = self.style(self.sized_raster(asset, full, radius, cover, animation_id), |style| {
