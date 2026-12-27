@@ -36,6 +36,7 @@ declare namespace Equicord {
         version?: string;
         authors: { name: string; id?: string; }[];
         tags?: string[];
+        searchTerms?: string[];
         enabledByDefault?: boolean;
         requiresRestart?: boolean;
         required?: boolean;
@@ -801,6 +802,7 @@ declare namespace Equicord {
         textInputFocused?: boolean | null;
         /** Whether the message box of a channel or thread has focus, not search or another field. Null when unknown. */
         chatInputFocused?: boolean | null;
+        chatChannelId?: string | null;
         /** Only on "equicord:keydown". True for an auto repeat. */
         repeat?: boolean;
     }
@@ -834,6 +836,7 @@ declare namespace Equicord {
         setSilentTyping?(enabled: boolean, checkChannel?: boolean): void;
         /** Opens a channel in Phoenix's window, at a message when one is given. Leave guildId out for DMs. */
         openChannel?(channelId: string, guildId?: string | null, messageId?: string | null): boolean;
+        setNameContrast?(settings: { min: number; background: string; } | null): boolean;
         /** Opens the Friends page in Phoenix's window. */
         openFriends?(): boolean;
         openUserProfile?(userId: string): boolean;
@@ -857,6 +860,10 @@ declare namespace Equicord {
         spawnMpv?(url: string): boolean;
         downloadToDownloads?(url: string, filename?: string): boolean;
         downloadAttachments?(messageId: string, files: { name: string; urls: string[] }[]): boolean;
+        startDownload?(url: string, name: string, size: number): number;
+        listDownloads?(): { id: number; name: string; received: number; total: number; status: "choosing" | "downloading" | "done" | "cancelled" | "failed"; error: string; }[];
+        cancelDownload?(id?: number): boolean;
+        setImageUploadLimit?(bytes: number): boolean;
         randomHex?(bytes: number): string;
         showItemInFolder?(path: string): boolean;
         copyToClipboard?(text: string): boolean;
@@ -948,6 +955,9 @@ declare namespace Equicord {
         listPluginSettings?(): Record<string, string[]>;
         openEquicordSettings?(title: string): boolean;
         openSettingsFolder?(): void;
+        vscodeWindowTitle?(): string | null;
+        listToolboxActions?(): [string, string][];
+        runToolboxAction?(plugin: string, label: string): void;
         checkForUpdates?(): void;
         getDebugInfo?(): {
             equicordVersion: string;
@@ -973,6 +983,16 @@ declare namespace Equicord {
         };
         /** Restarts Phoenix the way the Restart buttons in Equicord's settings do. */
         relaunch?(): void;
+        setScreenCover?(owner: "AppLock" | "PanicHide", lines: string[] | null): boolean;
+        appLockStatus?(): { configured: boolean; path: string; };
+        appLockCheck?(password: string): boolean;
+        appLockSet?(current: string, next: string | null): boolean;
+        storageInspect?(): { rows: { name: string; bytes: number; }[]; temporaryBytes: number; partial: boolean; };
+        storageClear?(): number;
+        rollbackStatus?(): { supported: boolean; backup: { created: number; bytes: number; sha256: string; } | null; };
+        rollbackSave?(): { created: number; bytes: number; };
+        rollbackRestore?(): boolean;
+        privateNotificationsReady?(): boolean;
     }
 
     type DataStoreKey = string | number | Date | DataStoreKey[];

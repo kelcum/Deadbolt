@@ -348,22 +348,27 @@ fn locate_focus(image: &Image, window_focus: usize) -> Result<usize, String> {
 /// # Safety
 ///
 /// `app` is the App, on the main thread.
-pub(crate) unsafe fn has_focus(app: *mut c_void, focused: [u32; 2]) -> Option<bool> {
+pub(crate) unsafe fn focused_channel(app: *mut c_void, focused: [u32; 2]) -> Option<Option<u64>> {
     let (fields, focus) = (FIELDS.get()?, FOCUS.get()?);
-    let panes: Vec<u64> = PANES
+    let panes: Vec<(u64, u64)> = PANES
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .keys()
-        .copied()
+        .iter()
+        .map(|(&id, pane)| (id, pane.channel))
         .collect();
-    Some(panes.into_iter().any(|id| {
-        // SAFETY: the caller's promise. The lookup returns null for a released or leased editor, and a live one keeps
-        // its FocusId at the located offset, generation first like the window's.
-        unsafe {
-            let state = editor_state(fields, app as usize, id);
-            !state.is_null() && state.add(*focus).cast::<[u32; 2]>().read_unaligned() == focused
-        }
-    }))
+    Some(
+        panes
+            .into_iter()
+            .find(|&(id, _)| {
+                // SAFETY: the caller's promise. The lookup returns null for a released or leased editor, and a live one keeps
+                // its FocusId at the located offset, generation first like the window's.
+                unsafe {
+                    let state = editor_state(fields, app as usize, id);
+                    !state.is_null() && state.add(*focus).cast::<[u32; 2]>().read_unaligned() == focused
+                }
+            })
+            .map(|(_, channel)| channel),
+    )
 }
 
 /// # Safety

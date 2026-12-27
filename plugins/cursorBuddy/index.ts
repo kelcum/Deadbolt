@@ -158,7 +158,9 @@ definePlugin({
     name: "CursorBuddy",
     description: "Adds a sprite that follows your cursor.",
     tags: ["Appearance", "Customisation", "Fun"],
+    searchTerms: ["Oneko", "FatassHorse", "Pet"],
     authors: [Devs.Ven, Devs.adryd, EquicordDevs.nexpid, EquicordDevs.ZcraftElite],
+    isModified: true,
     settings,
     start() {
         const cat = [

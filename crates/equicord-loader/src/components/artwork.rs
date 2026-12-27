@@ -21,7 +21,6 @@ pub const VENCORD_BADGE: &str = "equicord/settings/vencord-badge.png";
 pub const EQUICORD_BADGE: &str = "equicord/settings/equicord-badge.png";
 pub const DEADBOLT_BADGE: &str = "equicord/settings/deadbolt-badge.png";
 pub const MODIFIED_BADGE: &str = "equicord/settings/modified-badge.png";
-pub const USERPLUGIN_BADGE: &str = "equicord/settings/userplugin-badge.png";
 pub const CHEVRON_RIGHT: &str = "equicord/settings/chevron-right.svg";
 pub const PAINTBRUSH: &str = "equicord/settings/paintbrush.svg";
 pub const GAME_CONTROLLER: &str = "equicord/user-area/game-controller.svg";
@@ -61,7 +60,6 @@ static ASSETS: &[(&str, &[u8])] = &[
     (DEADBOLT_BADGE, include_bytes!("../assets/deadbolt-badge.png")),
     (EQUICORD_BADGE, include_bytes!("../assets/equicord-badge.png")),
     (MODIFIED_BADGE, include_bytes!("../assets/modified-badge.png")),
-    (USERPLUGIN_BADGE, include_bytes!("../assets/userplugin-badge.png")),
     (CHEVRON_RIGHT, include_bytes!("../assets/chevron-right.svg")),
     (PAINTBRUSH, include_bytes!("../assets/paintbrush-icon.svg")),
     (GAME_CONTROLLER, include_bytes!("../assets/game-controller.svg")),

@@ -65,6 +65,7 @@ definePlugin({
     name: "BetterYouTubeEmbeds",
     description: "Block ads & bypass UMG blocks",
     tags: ["Media", "Utility"],
+    searchTerms: ["YoutubeAdblock", "FixYoutubeEmbeds", "YoutubeDescription"],
     authors: [Devs.coolelectronics, Devs.ImLvna, Devs.Ven, Devs.arHSM],
     isVencord: true,
     isModified: true,

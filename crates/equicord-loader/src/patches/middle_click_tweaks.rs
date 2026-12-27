@@ -586,7 +586,9 @@ extern "Rust" fn dispatch_event_detour<const KEYBOARD_ONLY: bool>(
             let Some(key) = text(0x08) else { return false };
             let mut data = held(0x38);
             data["textInputFocused"] = text_input_focused().into();
-            data["chatInputFocused"] = focused_input().and_then(|id| crate::plugin_api::composer::has_focus(cx, id)).into();
+            let chat = focused_input().and_then(|id| crate::plugin_api::composer::focused_channel(cx, id));
+            data["chatInputFocused"] = chat.map(|channel| channel.is_some()).into();
+            data["chatChannelId"] = chat.flatten().map(|channel| channel.to_string()).into();
             data["key"] = key.into();
             data["keyChar"] = text(0x20).into();
             if kind == KEY_UP {
@@ -607,6 +609,15 @@ extern "Rust" fn dispatch_event_detour<const KEYBOARD_ONLY: bool>(
             }
             let verdict = gateway::local("equicord:keydown", data.clone());
             gateway::emit("equicord:keydown", &data);
+            if let Some(Verdict::Replace(next)) = &verdict
+                && let Ok(next) = serde_json::from_str::<serde_json::Value>(next)
+            {
+                for (index, name) in ["ctrl", "alt", "shift", "meta"].into_iter().enumerate() {
+                    if let Some(down) = next[name].as_bool() {
+                        event.cast_mut().add(0x38 + index).write(down.into());
+                    }
+                }
+            }
             matches!(verdict, Some(Verdict::Drop))
         })
         .unwrap_or(false);
@@ -716,6 +727,10 @@ extern "C-unwind" fn open_url_detour(platform: *const c_void, url_ptr: *const u8
     let original: extern "C-unwind" fn(*const c_void, *const u8, usize) =
         unsafe { std::mem::transmute(OPEN_URL_TRAMP.load(Ordering::Acquire)) };
     original(platform, url_ptr, url_len);
+}
+
+pub(crate) fn keys_hooked() -> bool {
+    DISPATCH_EVENT_TRAMP.load(Ordering::Acquire) != 0
 }
 
 #[cfg(any(windows, target_os = "macos", target_arch = "aarch64"))]

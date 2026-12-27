@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::json;
 
 use super::card::{CLICK_EVENT, CLOSE_EVENT, Click};
-use crate::api::SharedString;
+use crate::api::{SharedString, settings_model};
 use crate::components::gpui;
 use crate::log;
 use crate::utils::flow::{self, Value};
@@ -30,6 +30,10 @@ static SHOW: AtomicUsize = AtomicUsize::new(0);
 static SESSION: AtomicUsize = AtomicUsize::new(0);
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static CLOSED: AtomicUsize = AtomicUsize::new(0);
+static SHOW_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static OURS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 static QUEUE: Mutex<Vec<Desktop>> = Mutex::new(Vec::new());
 static CLICKS: Mutex<Vec<(u64, Click)>> = Mutex::new(Vec::new());
 
@@ -223,10 +227,12 @@ fn show_queued(app: *mut c_void) {
                 }
             }
         }
+        OURS.set(true);
         #[cfg(windows)]
         show(session, notification.as_mut_ptr(), 1, &POSTED, app);
         #[cfg(not(windows))]
         show(session, notification.as_mut_ptr(), 0, 0, &[0, 1], 1, &POSTED, app);
+        OURS.set(false);
     }
 }
 
@@ -241,6 +247,74 @@ pub fn watch_focus(app: *mut c_void) {
     super::card::note_focus(
         session.is_null() || crate::patches::message_alerts::focused(session.cast_mut().cast(), app).unwrap_or(true),
     );
+}
+
+fn redact(notification: *mut u8) {
+    if OURS.get() || !settings_model::get("plugins.PrivateNotifications.enabled") {
+        return;
+    }
+    let text = settings_model::value("plugins.PrivateNotifications.text");
+    let text = text
+        .as_ref()
+        .and_then(|text| text.as_str())
+        .unwrap_or("Sent you a message");
+    if let Some(body) = smol(text).or_else(|| smol("")) {
+        // SAFETY: Phoenix passes the Notification it is about to move, with its body at BODY.
+        unsafe { notification.add(BODY).cast::<[u8; 24]>().write_unaligned(body) };
+    }
+}
+
+#[cfg(windows)]
+extern "C-unwind" fn show_detour(
+    session: *const u8,
+    notification: *mut u8,
+    reply: usize,
+    posted: *const Vtable,
+    app: *mut c_void,
+) {
+    redact(notification);
+    // SAFETY: set before the entry is patched.
+    let original: Show = unsafe { transmute(SHOW_TRAMPOLINE.load(Ordering::Acquire)) };
+    original(session, notification, reply, posted, app);
+}
+
+#[cfg(not(windows))]
+extern "C-unwind" fn show_detour(
+    session: *const u8,
+    notification: *mut u8,
+    target: usize,
+    options: usize,
+    flags: *const [u8; 2],
+    reply: usize,
+    posted: *const Vtable,
+    app: *mut c_void,
+) {
+    redact(notification);
+    // SAFETY: set before the entry is patched.
+    let original: Show = unsafe { transmute(SHOW_TRAMPOLINE.load(Ordering::Acquire)) };
+    original(session, notification, target, options, flags, reply, posted, app);
+}
+
+fn alerts_reach(image: &Image, show: usize) -> bool {
+    let mut layer: Vec<usize> = crate::patches::locate::functions_referencing(image, b"message alert")
+        .into_iter()
+        .collect();
+    for _ in 0..3 {
+        layer = layer
+            .iter()
+            .flat_map(|&function| image.callees(function, Callees::DIRECT))
+            .collect();
+        layer.sort_unstable();
+        layer.dedup();
+        if layer.contains(&show) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn private_ready() -> bool {
+    SHOW_TRAMPOLINE.load(Ordering::Acquire) != 0
 }
 
 pub fn available() -> bool {
@@ -565,6 +639,13 @@ pub fn install(image: &Image) -> String {
     };
     SESSION.store(session, Ordering::Relaxed);
     SHOW.store(show, Ordering::Relaxed);
+    // SAFETY: the detour takes and forwards every argument of os_notifications::show.
+    if alerts_reach(image, show)
+        && let Err(err) =
+            unsafe { Hook::install(show, show_detour as *const () as usize, &SHOW_TRAMPOLINE) }.map(std::mem::forget)
+    {
+        log(&format!("private notifications: {err}"));
+    }
     #[cfg(windows)]
     let handlers = locate_click(image).and_then(|click| Ok((click, locate_dismiss(image, click)?)));
     #[cfg(target_os = "linux")]

@@ -238,6 +238,7 @@ impl RowKind {
 static ROW_MSG_IDS: [AtomicU64; ROW_ID_SLOTS] = [const { AtomicU64::new(0) }; ROW_ID_SLOTS];
 static ROW_CH_IDS: [AtomicU64; ROW_ID_SLOTS] = [const { AtomicU64::new(0) }; ROW_ID_SLOTS];
 static HOVERED_ROW_MSG_ID: AtomicU64 = AtomicU64::new(0);
+const MESSAGE_HOVER: &str = "equicord:message-hover";
 
 /// Returns the snowflake of the `MessageRow` currently under the pointer, or `0` when none.
 pub fn hovered_message_id() -> u64 {
@@ -245,8 +246,8 @@ pub fn hovered_message_id() -> u64 {
 }
 
 fn on_row_hover_change(msg_id: u64, entered: bool, app: *mut c_void) {
+    let mut ch_id = 0u64;
     if entered && msg_id != 0 {
-        let mut ch_id = 0u64;
         let direct = (msg_id as usize) % ROW_ID_SLOTS;
         if ROW_MSG_IDS[direct].load(Ordering::Relaxed) == msg_id {
             ch_id = ROW_CH_IDS[direct].load(Ordering::Relaxed);
@@ -261,6 +262,12 @@ fn on_row_hover_change(msg_id: u64, entered: bool, app: *mut c_void) {
         let guild_id = crate::plugin_api::extensions::live_context().guild_id;
         crate::plugin_api::extensions::record_hovered_message(msg_id, ch_id, guild_id);
         super::message_accessories::invalidate_slot(super::message_accessories::POPOVER, ch_id, msg_id);
+    }
+    if crate::api::gateway::has_after(MESSAGE_HOVER) {
+        crate::bridge::dispatch_event(
+            MESSAGE_HOVER,
+            serde_json::json!({ "channelId": ch_id.to_string(), "messageId": msg_id.to_string(), "hovered": entered }),
+        );
     }
     Gpui::notify_current_view(app);
 }
@@ -1589,8 +1596,10 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
     let clicks = row_msg_id != 0
         && row_ch_id != 0
         && (crate::api::gateway::has_before(MESSAGE_CLICK) || crate::api::gateway::has_after(MESSAGE_CLICK));
+    let hovers = row_msg_id != 0 && crate::api::gateway::has_after(MESSAGE_HOVER);
     if !has_visual_override
         && !clicks
+        && !hovers
         && warning == Display::Original
         && !ROW_SLOTS
             .iter()
@@ -1679,6 +1688,7 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
         && popovers.is_empty()
         && !has_visual_override
         && !clicks
+        && !hovers
         && warning == Display::Original
     {
         return;
@@ -1719,7 +1729,7 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
     if let Display::Hovered(key) = warning {
         outer = content_warning::hover(&g, outer, key);
     }
-    if (!popovers.is_empty() || accessory_warning.is_some()) && row_msg_id != 0 {
+    if (hovers || !popovers.is_empty() || accessory_warning.is_some()) && row_msg_id != 0 {
         outer = g.attach_hover_id(outer, row_msg_id, &HOVERED_ROW_MSG_ID, on_row_hover_change);
     }
     if clicks {

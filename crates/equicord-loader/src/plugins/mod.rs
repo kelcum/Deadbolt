@@ -11,12 +11,16 @@ mod client_import;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod devtools;
 mod download_all_attachments;
+mod download_manager;
+mod local_files;
 #[cfg(windows)]
 pub mod equicord_toolbox;
 pub mod natives;
 pub mod notrack;
 pub mod settings;
 pub(crate) mod user_plugins;
+#[cfg(windows)]
+mod vscode_title;
 
 use std::sync::RwLock;
 
@@ -43,6 +47,7 @@ pub struct Plugin {
     pub description: &'static str,
     pub authors: &'static [Dev],
     pub tags: &'static [&'static str],
+    pub search_terms: &'static [&'static str],
     pub restart_needed: bool,
     pub required: bool,
     pub vencord: bool,
@@ -62,6 +67,7 @@ impl Plugin {
         description: "",
         authors: &[],
         tags: &[],
+        search_terms: &[],
         restart_needed: false,
         required: false,
         vencord: false,

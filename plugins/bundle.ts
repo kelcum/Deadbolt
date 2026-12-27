@@ -62,6 +62,7 @@ const bundles = result.outputFiles.map(file => {
         ["description", sanitizeHeader(plugin.description)],
         ...plugin.authors.map(author => ["author", sanitizeHeader([author.name, author.id].filter(Boolean).join(" "))]),
         ...plugin.tags?.length ? [["tags", sanitizeHeader(plugin.tags.join(", "))]] : [],
+        ...plugin.searchTerms?.length ? [["searchTerms", sanitizeHeader(plugin.searchTerms.join(", "))]] : [],
         ["enabled", plugin.enabledByDefault ?? false],
         ...plugin.required ? [["required", true]] : [],
         ...plugin.requiresRestart ? [["requiresRestart", true]] : [],

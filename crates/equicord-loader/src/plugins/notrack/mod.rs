@@ -45,6 +45,7 @@ static GAIW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg_attr(not(windows), allow(dead_code))]
 pub static PLUGIN: Plugin = define_plugin! {
     name: "NoTrack",
+    vencord: true,
     description: "Block Discord's analytics and Sentry crash reporting.",
     authors: &[
         Dev { name: "Cynosphere", id: 150745989836308480 },
