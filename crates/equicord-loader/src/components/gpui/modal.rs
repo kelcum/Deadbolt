@@ -2139,6 +2139,21 @@ fn prepare_tooltip(image: &Image) -> Result<(usize, usize), String> {
     }
 }
 
+fn placeholder_setters(image: &Image, literal: &[u8]) -> Vec<(usize, usize)> {
+    let mut setters: Vec<_> = image
+        .find(literal)
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .filter_map(|site| match direct_calls(image, site, 0x40, false).ok()?[..] {
+            [placeholder, drop, ..] => Some((placeholder, drop)),
+            _ => None,
+        })
+        .collect();
+    setters.sort_unstable();
+    setters.dedup();
+    setters
+}
+
 fn input_field_anchors(image: &Image) -> Result<(usize, usize, usize), String> {
     if let Ok(picker) = anchor(image, b"8080") {
         // The platform picker creates a FieldState, sets its value and drops its weak handle.
@@ -2154,9 +2169,21 @@ fn input_field_anchors(image: &Image) -> Result<(usize, usize, usize), String> {
 
     // The app ID field sets its placeholder before dropping the same weak handle.
     let app_id = anchor(image, b"The build's app id")?;
-    let [placeholder, drop, ..] = direct_calls(image, app_id, 0x40, false)?[..] else {
-        return Err("app ID field setters missing".to_owned());
-    };
+    if let [placeholder, drop, ..] = direct_calls(image, app_id, 0x40, false)?[..] {
+        let (state_new, field_value) = perk_field(image, placeholder)?;
+        return Ok((state_new, field_value, drop));
+    }
+    let guild = placeholder_setters(image, b"Guild ID")
+        .into_iter()
+        .filter_map(|(placeholder, drop)| Some((perk_field(image, placeholder).ok()?, drop)))
+        .collect::<Vec<_>>();
+    match guild[..] {
+        [((state_new, field_value), drop)] => Ok((state_new, field_value, drop)),
+        _ => Err(format!("app ID and guild ID field setters missing ({} matches)", guild.len())),
+    }
+}
+
+fn perk_field(image: &Image, placeholder: usize) -> Result<(usize, usize), String> {
     let size = |function: usize| image.function_bounds(function).map(|(start, end)| end - start);
     let mut fields: Vec<_> = image
         .find(b"Perk ID")
@@ -2191,7 +2218,7 @@ fn input_field_anchors(image: &Image) -> Result<(usize, usize, usize), String> {
     fields.sort_unstable();
     fields.dedup();
     match fields.as_slice() {
-        &[(state_new, field_value)] => Ok((state_new, field_value, drop)),
+        &[field] => Ok(field),
         _ => Err(format!(
             "perk ID FieldState calls not unique ({} matches)",
             fields.len()
@@ -2482,10 +2509,17 @@ fn prepare_placeholder(image: &Image, inputs: &Inputs) -> Result<usize, String> 
     let setter = *direct_calls(image, site, 0x40, false)?
         .first()
         .ok_or("FieldState placeholder setter missing")?;
-    let moves_state = output_size(image, setter, 0x180) == Some(inputs.field_size);
-    match setter != inputs.field_value && moves_state {
-        true => Ok(setter),
-        false => Err("FieldState placeholder setter not found".to_owned()),
+    let sets = |setter: usize| {
+        setter != inputs.field_value && output_size(image, setter, 0x180) == Some(inputs.field_size)
+    };
+    if sets(setter) {
+        return Ok(setter);
+    }
+    let mut setters = placeholder_setters(image, b"Guild ID");
+    setters.retain(|&(setter, _)| sets(setter) && perk_field(image, setter).is_ok());
+    match setters[..] {
+        [(setter, _)] => Ok(setter),
+        _ => Err("FieldState placeholder setter not found".to_owned()),
     }
 }
 

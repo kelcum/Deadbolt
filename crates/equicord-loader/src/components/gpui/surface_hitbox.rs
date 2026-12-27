@@ -49,7 +49,7 @@ fn surface_pointer_events_locates_the_native_hitbox_predicate_on_canary() {
             continue;
         };
         let basics = super::locate::basics(&image).unwrap_or_else(|error| panic!("{variable}: {error}"));
-        let (_, _, _, _, _, _, predicate) = super::prepare_hover(&image, basics.text_block, basics.div_new)
+        let (_, _, _, _, _, _, predicate) = super::prepare_hover(&image, basics.text_owner, basics.div_new)
             .unwrap_or_else(|error| panic!("{variable}: {error}"));
         crate::utils::arguments::forwards_leaf(&image, predicate, 4).unwrap_or_else(|error| {
             panic!(
