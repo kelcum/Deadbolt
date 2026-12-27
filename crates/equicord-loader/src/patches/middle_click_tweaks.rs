@@ -622,6 +622,12 @@ extern "Rust" fn dispatch_event_detour<const KEYBOARD_ONLY: bool>(
                         event.cast_mut().add(0x38 + index).write(down.into());
                     }
                 }
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                if let Some(name) = next["key"].as_str()
+                    && name != key
+                {
+                    return !rename_key(event.cast_mut(), name, crate::components::artwork::allocator());
+                }
             }
             matches!(verdict, Some(Verdict::Drop))
         })
@@ -708,6 +714,37 @@ extern "Rust" fn dispatch_event_detour<const KEYBOARD_ONLY: bool>(
         }
     }
     original(window, event, cx)
+}
+
+/// # Safety
+/// `event` is a key down PlatformInput and `allocate` is zero or the host's allocator.
+#[cfg(all(windows, target_arch = "x86_64"))]
+unsafe fn rename_key(event: *mut u8, name: &str, allocate: usize) -> bool {
+    if !(1..=32).contains(&name.len()) {
+        return false;
+    }
+    // SAFETY: the key String is at 0x08 as capacity, pointer, length and the key_char Option<String> at 0x20, whose
+    // capacity is 1 << 63 for None. A replaced string is never freed, a few bytes per press.
+    unsafe {
+        let key = event.add(0x08).cast::<usize>();
+        if key.read_unaligned() < name.len() {
+            if allocate == 0 {
+                return false;
+            }
+            let allocate: extern "C" fn(usize, usize) -> *mut u8 = std::mem::transmute(allocate);
+            let bytes = allocate(name.len(), 1);
+            if bytes.is_null() {
+                return false;
+            }
+            key.write_unaligned(name.len());
+            key.add(1).cast::<*mut u8>().write_unaligned(bytes);
+        }
+        let bytes = key.add(1).cast::<*mut u8>().read_unaligned();
+        std::ptr::copy_nonoverlapping(name.as_ptr(), bytes, name.len());
+        key.add(2).write_unaligned(name.len());
+        event.add(0x20).cast::<usize>().write_unaligned(1 << 63);
+    }
+    true
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -938,6 +975,32 @@ mod tests {
         assert_eq!(numpad_code("7", |key| matches!(key, 0x37 | 0x67)), None);
         assert_eq!(numpad_code("7", |_| false), None);
         assert_eq!(numpad_code("*", |key| key == 0x6a).as_deref(), Some("NumpadMultiply"));
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn a_renamed_key_reuses_its_string_or_asks_the_host_for_one() {
+        extern "C" fn allocate(size: usize, _: usize) -> *mut u8 {
+            Box::leak(vec![0u8; size].into_boxed_slice()).as_mut_ptr()
+        }
+        let mut held = *b"escape";
+        let mut event = [0usize; 9];
+        event[1..4].copy_from_slice(&[6, held.as_mut_ptr() as usize, 6]);
+        event[4] = 1;
+        let at = event.as_mut_ptr().cast::<u8>();
+        let key = |at: *const u8| unsafe {
+            let [capacity, pointer, size] = at.add(8).cast::<[usize; 3]>().read();
+            assert!(size <= capacity);
+            String::from_utf8(std::slice::from_raw_parts(pointer as *const u8, size).to_vec()).unwrap()
+        };
+        assert!(unsafe { rename_key(at, "k", 0) });
+        assert_eq!(key(at), "k");
+        assert_eq!(unsafe { at.add(0x20).cast::<usize>().read() }, 1 << 63);
+        assert!(!unsafe { rename_key(at, "pagedown", 0) });
+        assert_eq!(key(at), "k");
+        assert!(unsafe { rename_key(at, "pagedown", allocate as *const () as usize) });
+        assert_eq!(key(at), "pagedown");
+        assert!(!unsafe { rename_key(at, "", 0) });
     }
 
     #[test]
