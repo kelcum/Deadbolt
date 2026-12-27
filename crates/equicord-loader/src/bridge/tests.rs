@@ -27136,6 +27136,71 @@ fn deadbolt_team_badges_come_before_custom_badges_and_hidden_ones_stay_hidden() 
     ]
     .map(|(id, name, icon)| (id.to_owned(), name.to_owned(), icon.to_owned()));
     assert_eq!(shown, expected);
+
+    use crate::plugin_api::{extensions, message_accessories};
+    rig.builtin("DeadboltBadgesInChat");
+    let message = json!({ "id": "61", "channel_id": "23", "author": { "id": user } });
+    crate::api::state::ingest("MESSAGE_CREATE", &message.to_string());
+    let slot = "message_decoration";
+    let render = || message_accessories::resolve_nodes(slot, 23, 61, extensions::visible_for_slot(slot));
+    render();
+    rig.pump();
+    let entries = render();
+    let icons = entries[0].meta["node"]["children"].as_array().unwrap();
+    let tips: Vec<_> = icons.iter().map(|node| node["tooltip"].as_str().unwrap()).collect();
+    assert_eq!(
+        tips,
+        [
+            "The Owner\nForged September 23, 2026",
+            "KØRA Creator\nCrafted October 7, 2026",
+            "Mine"
+        ]
+    );
+}
+
+#[test]
+fn deadbolt_lyrics_presence_shows_each_line_and_goes_back_when_music_stops() {
+    let mut rig = Rig::new();
+    let _ = crate::api::gateway::drain_queued_sends();
+    rig.builtin("LyricsPresence");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let song = json!({
+        "name": "Spotify", "type": 2, "details": "Song", "state": "Artist", "sync_id": "x",
+        "timestamps": { "start": now - 10_000, "end": now + 190_000 },
+        "assets": { "large_text": "Album", "large_image": "spotify:a" },
+    });
+    let frame = |activities: Value| {
+        json!({ "op": 3, "name": "PRESENCE_UPDATE", "d": { "status": "online", "since": 0, "afk": false, "activities": activities } })
+            .to_string()
+    };
+    let shown = |verdict: Option<Verdict>| {
+        let Some(Verdict::Replace(frame)) = verdict else {
+            panic!("the presence was not rewritten");
+        };
+        serde_json::from_str::<Value>(&frame).unwrap()["d"]["activities"][0].clone()
+    };
+    let key = "equicord:out:PRESENCE_UPDATE";
+    let first = shown(rig.before(key, &frame(json!([song.clone()]))));
+    assert_eq!(first["details"], "Song");
+    rig.engine.handle(Task::Settled {
+        plugin: "LyricsPresence".to_owned(),
+        id: 1,
+        json: json!({ "status": 200, "headers": {}, "text": json!({ "syncedLyrics": "[00:05.00] One\n[00:09.00] Two\n[02:00.00] Three" }).to_string() })
+            .to_string(),
+    });
+    rig.pump();
+    let second = shown(rig.before(key, &frame(json!([song]))));
+    assert_eq!(second["details"], "Two");
+    assert_eq!(second["state"], "Three");
+    assert_eq!(second["assets"]["large_text"], "Artist - Album");
+    for left in [json!([]), json!([{ "name": "Game", "type": 0 }])] {
+        if let Some(Verdict::Replace(sent)) = rig.before(key, &frame(left.clone())) {
+            assert_eq!(serde_json::from_str::<Value>(&sent).unwrap()["d"]["activities"], left);
+        }
+    }
 }
 
 #[test]

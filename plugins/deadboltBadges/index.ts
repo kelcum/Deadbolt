@@ -20,6 +20,8 @@ interface TeamBadge {
     rarity: ProfileBadge["rarity"];
     users: string[];
     role?: RoleKey;
+    tip?: string;
+    obtainedAt?: string;
 }
 
 type PublishedBadge = CustomBadge & { request?: { pair?: string; }; };
@@ -33,7 +35,7 @@ interface Rendered {
 interface Remote {
     custom: CustomBadge[];
     rendered: Rendered;
-    roles: Partial<Record<RoleKey, { name: string; detail: string; }>>;
+    roles: Partial<Record<RoleKey, { name: string; subtitle?: string; detail: string; }>>;
     prefs: Record<string, { hidden: string[]; }>;
 }
 
@@ -64,6 +66,8 @@ const team: TeamBadge[] = [
         rarity: BadgeRarity.MYTHIC,
         users: [K3.id],
         role: "owner",
+        tip: "Forged September 23, 2026",
+        obtainedAt: "2026-09-23T12:00:00.000Z",
     },
     {
         id: "vesper_creator_badge",
@@ -72,6 +76,8 @@ const team: TeamBadge[] = [
         icon: "noctCreatorLogo.png",
         rarity: BadgeRarity.MYTHIC,
         users: [K3.id],
+        tip: "Woke up October 7, 2026",
+        obtainedAt: "2026-10-07T12:00:00.000Z",
     },
     {
         id: "vitra_creator_badge",
@@ -80,6 +86,8 @@ const team: TeamBadge[] = [
         icon: "roleIcons/vitraCreator.png",
         rarity: BadgeRarity.MYTHIC,
         users: [K3.id],
+        tip: "Crafted October 7, 2026",
+        obtainedAt: "2026-10-07T12:00:00.000Z",
     },
     {
         id: "ruinednz_badge",
@@ -144,15 +152,19 @@ async function refresh() {
     await DataStore.set(BADGE_CACHE_KEY, remote);
 }
 
-function teamBadge({ id, name, detail, icon, rarity, role }: TeamBadge): ProfileBadge {
+function teamBadge({ id, name, detail, icon, rarity, role, tip, obtainedAt }: TeamBadge): ProfileBadge {
     const edit = role && remote.roles[role];
     const image = role ? remote.rendered.roles[role] : remote.rendered.team?.[id];
+    const subtitle = edit?.subtitle?.includes("{plugins}") ? undefined : edit?.subtitle;
+    const line = subtitle ?? tip ?? (role === "plugin_creator" ? detail : undefined);
     const iconSrc = image ? `${RENDERED}/${image}` : `${ICONS}/${icon}`;
     return {
         id,
         name: edit?.name || name,
         description: edit?.name || name,
         detail: edit?.detail || detail,
+        key: line ? `${edit?.name || name}\n${line}` : edit?.name || name,
+        obtainedAt,
         infoLabel: "Deadbolt",
         rarity,
         iconSrc,
@@ -165,6 +177,7 @@ function customBadge({ id, name }: CustomBadge): ProfileBadge {
     const iconSrc = `${RENDERED}/${remote.rendered.badges[id]}`;
     return {
         id: `requested_${id}`,
+        key: name,
         name,
         description: name,
         detail: "A custom badge made with the Deadbolt badge designer.",
