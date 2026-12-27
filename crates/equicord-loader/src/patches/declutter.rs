@@ -182,11 +182,12 @@ fn decorations(image: &Image) -> Option<[usize; 2]> {
         let absent = |cmp: &iced_x86::Instruction, branch: &iced_x86::Instruction| {
             cmp.code() == Code::Cmp_rm64_imm8 && cmp.immediate8() == 255 && branch.code() == Code::Je_rel8_64
         };
-        for pair in code.windows(2) {
-            if !absent(&pair[0], &pair[1]) {
+        for window in code.windows(3) {
+            let branch = &window[if window[1].code() == Code::Mov_rm32_r32 { 2 } else { 1 }];
+            if !absent(&window[0], branch) {
                 continue;
             }
-            let Some(fallback) = code.windows(5).find(|w| w[0].ip() == pair[1].near_branch_target()) else {
+            let Some(fallback) = code.windows(5).find(|w| w[0].ip() == branch.near_branch_target()) else {
                 continue;
             };
             if fallback[0].code() != Code::Mov_r64_rm64
@@ -201,7 +202,7 @@ fn decorations(image: &Image) -> Option<[usize; 2]> {
                     && i.immediate32() == u32::MAX
                     && i.op0_register() == fallback[0].op0_register()
             }) {
-                sites.push([pair[1].ip() as usize, fallback[4].ip() as usize]);
+                sites.push([branch.ip() as usize, fallback[4].ip() as usize]);
             }
         }
     }
