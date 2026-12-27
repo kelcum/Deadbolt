@@ -607,7 +607,12 @@ extern "Rust" fn dispatch_event_detour<const KEYBOARD_ONLY: bool>(
                 gateway::emit("equicord:keydown", &data);
                 return false;
             }
+            let covered = crate::plugin_api::screen_cover::covering();
+            let closes = event.add(0x39).read() != 0 && key.eq_ignore_ascii_case("f4");
             let verdict = gateway::local("equicord:keydown", data.clone());
+            if covered && !closes {
+                return true;
+            }
             gateway::emit("equicord:keydown", &data);
             if let Some(Verdict::Replace(next)) = &verdict
                 && let Ok(next) = serde_json::from_str::<serde_json::Value>(next)
