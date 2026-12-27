@@ -36,10 +36,15 @@ impl HeaderTarget {
 type Assemble = extern "C-unwind" fn(usize, *mut u8) -> usize;
 type Layout = extern "C-unwind" fn(usize, usize, usize, *mut usize) -> usize;
 type SpacedLayout = extern "C-unwind" fn(usize, usize, usize, usize, *mut usize) -> usize;
+type TaggedLayout = extern "C-unwind" fn(usize, usize, usize, usize, usize, *mut usize) -> usize;
 type Append = extern "C-unwind" fn(usize, usize) -> usize;
 type Style = extern "C-unwind" fn(usize) -> usize;
 
 const COPIES: usize = 3;
+const TAGGED_NODES: usize = 5;
+const ELEMENT_NODE: u32 = 0;
+const SPACER_NODE: u32 = 1;
+const EMPTY_NODE: u32 = 2;
 
 static ASSEMBLE: [AtomicUsize; COPIES] = [const { AtomicUsize::new(0) }; COPIES];
 static COZY: AtomicUsize = AtomicUsize::new(0);
@@ -515,8 +520,12 @@ pub fn locate_layouts(image: &Image) -> Result<([usize; 2], usize), String> {
             if let Op::Call(target) = insn.op
                 && let Value::Stack(_) = state.argument(0)
                 && let Value::Returned(_) = state.argument(1)
-                && let Value::Returned(_) = state.argument(2)
-                && let Some(nodes) = [3, 4].into_iter().find(|&n| matches!(state.argument(n), Value::Stack(_)))
+                && let Some(nodes) = match state.argument(2) {
+                    Value::Returned(_) => [3, 4].into_iter().find(|&n| matches!(state.argument(n), Value::Stack(_))),
+                    Value::Stack(_) => Some(TAGGED_NODES)
+                        .filter(|&n| matches!(state.argument(n), Value::Stack(_))),
+                    _ => None,
+                }
                 && let Some(layout) = called(image, target)
                 && !layouts.contains(&(layout, nodes))
             {
@@ -532,14 +541,14 @@ pub fn locate_layouts(image: &Image) -> Result<([usize; 2], usize), String> {
                     return false;
                 };
                 let (mut body, mut name, mut nodes) = (None, None, None);
-                let mut read = false;
+                let (mut read, mut extent) = (false, 0);
                 flow::walk::<()>(image, from, to, |insn, state| {
-                    if let Op::Load { mem, .. } = insn.op
+                    if let Op::Load { mem, size, pair, .. } = insn.op
                         && let Some(base) = mem.base
-                        && mem.accessed() == 0
                         && state.value(base) == Value::Argument(from_argument as u8)
                     {
-                        read = true;
+                        read |= mem.accessed() == 0;
+                        extent = extent.max(mem.accessed() + i64::from(size) * (1 + i64::from(pair.is_some())));
                     }
                     let Op::Call(target) = insn.op else {
                         return ControlFlow::Continue(());
@@ -557,6 +566,8 @@ pub fn locate_layouts(image: &Image) -> Result<([usize; 2], usize), String> {
                     ControlFlow::Continue(())
                 });
                 read && nodes == Some(Value::Constant(count))
+                    && (from_argument != TAGGED_NODES
+                        || extent == 16 * count as i64 && takes_tagged_nodes(image, layout))
             }),
             Survivors::One,
             Ok,
@@ -568,6 +579,93 @@ pub fn locate_layouts(image: &Image) -> Result<([usize; 2], usize), String> {
         return Err("message header layouts take their nodes differently".to_owned());
     }
     Ok(([cozy, compact], nodes))
+}
+
+fn takes_tagged_nodes(image: &Image, layout: usize) -> bool {
+    let tests = |function: usize, found: &dyn Fn(Test) -> bool| {
+        let Some((from, to)) = image.function_bounds(function).filter(|&(from, _)| from == function) else {
+            return false;
+        };
+        flow::walk(image, from, to, |insn, state| match state.test(insn) {
+            Some(test) if matches!(insn.op, Op::Branch(_)) && found(test) => ControlFlow::Break(()),
+            _ => ControlFlow::Continue(()),
+        })
+        .is_some()
+    };
+    let converts = |function: usize| {
+        tests(function, &|test| {
+            test.lhs
+                == (Value::Loaded {
+                    from: Holder::Argument(0),
+                    offset: 0,
+                    size: 4,
+                })
+                && test.rhs == Value::Constant(u64::from(SPACER_NODE))
+        }) && image.function_bounds(function).is_some_and(|(from, to)| {
+            flow::walk(image, from, to, |insn, state| match insn.op {
+                Op::Load { mem, size: 8, .. }
+                    if mem.accessed() == 8
+                        && mem.base.is_some_and(|base| state.value(base) == Value::Argument(0)) =>
+                {
+                    ControlFlow::Break(())
+                }
+                _ => ControlFlow::Continue(()),
+            })
+            .is_some()
+        })
+    };
+    image.callees(layout, Callees::CALLS).into_iter().any(|children| {
+        tests(children, &|test| test.rhs == Value::Constant(u64::from(EMPTY_NODE)) && test.size == 4)
+            && image.callees(children, Callees::CALLS).into_iter().any(converts)
+    })
+}
+
+extern "C-unwind" fn tagged_cozy(
+    style: usize,
+    body: usize,
+    extra: usize,
+    name: usize,
+    spaced: usize,
+    nodes: *mut usize,
+) -> usize {
+    // SAFETY: the trampoline is stored before the entry is patched, and `nodes` is the array of the layout.
+    unsafe {
+        decorate_tagged_row(nodes, false);
+        std::mem::transmute::<usize, TaggedLayout>(COZY.load(Ordering::Acquire))(style, body, extra, name, spaced, nodes)
+    }
+}
+
+extern "C-unwind" fn tagged_compact(
+    style: usize,
+    body: usize,
+    extra: usize,
+    name: usize,
+    spaced: usize,
+    nodes: *mut usize,
+) -> usize {
+    // SAFETY: the trampoline is stored before the entry is patched, and `nodes` is the array of the layout.
+    unsafe {
+        decorate_tagged_row(nodes, true);
+        std::mem::transmute::<usize, TaggedLayout>(COMPACT.load(Ordering::Acquire))(style, body, extra, name, spaced, nodes)
+    }
+}
+
+unsafe fn decorate_tagged_row(nodes: *mut usize, compact: bool) {
+    // SAFETY: the first node is a live `{u32 tag, f32 space, Div}` that the layout consumes.
+    unsafe {
+        let tag = nodes.cast::<u32>();
+        let old = match tag.read() {
+            ELEMENT_NODE => nodes.add(1).read(),
+            EMPTY_NODE => 0,
+            _ => return,
+        };
+        let mut node = old;
+        decorate_row(&mut node, compact);
+        if node != old {
+            nodes.add(1).write(node);
+            tag.write(ELEMENT_NODE);
+        }
+    }
 }
 
 extern "C-unwind" fn cozy(style: usize, body: usize, name: usize, nodes: *mut usize) -> usize {
@@ -690,13 +788,15 @@ pub(super) fn install(image: &Image) -> Result<(), String> {
     TARGETS
         .set(targets)
         .map_err(|_| "message header already prepared".to_owned())?;
-    let [cozy_detour, compact_detour] = if nodes == 4 {
+    let [cozy_detour, compact_detour] = if nodes == TAGGED_NODES {
+        [tagged_cozy as *const () as usize, tagged_compact as *const () as usize]
+    } else if nodes == 4 {
         [spaced_cozy as *const () as usize, spaced_compact as *const () as usize]
     } else {
         [cozy as *const () as usize, compact as *const () as usize]
     };
     // SAFETY: the assembler takes the header node and the parts pointer, the layouts a style, two nodes,
-    // a flag on newer builds and the node array. All return the node, checked above.
+    // an extra style and a flag on newer builds and the node array. All return the node, checked above.
     unsafe {
         let detours: [Assemble; COPIES] = [assemble::<0>, assemble::<1>, assemble::<2>];
         let hooks: Vec<(usize, usize, &AtomicUsize)> = assemblers

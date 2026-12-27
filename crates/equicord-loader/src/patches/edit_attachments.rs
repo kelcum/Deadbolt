@@ -114,6 +114,17 @@ extern "C-unwind" fn render_entry(out: usize, field: *const u8, window: usize, c
     original(out, field, window, cx)
 }
 
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn leading_render_entry(field: *const u8, window: usize, cx: usize, app: usize) -> usize {
+    // SAFETY: Phoenix lends the field it renders, and the locator reads the editor's place out of the render.
+    let editor = unsafe { field.add(EDITOR_OFFSET.load(Ordering::Relaxed)).cast::<u64>().read() };
+    DRAWN_EDITOR.store(editor, Ordering::Relaxed);
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(*const u8, usize, usize, usize) -> usize =
+        unsafe { std::mem::transmute(RENDER.load(Ordering::Acquire)) };
+    original(field, window, cx, app)
+}
+
 #[cfg(target_arch = "aarch64")]
 unsafe extern "C" {
     #[link_name = "eq_edit_field_entry"]
@@ -365,6 +376,7 @@ struct Field {
     editor: usize,
     site: usize,
     child: usize,
+    leading: bool,
 }
 
 #[derive(Debug)]
@@ -434,10 +446,37 @@ fn edited(image: &Image, (start, end): (usize, usize)) -> Result<State, String> 
     .ok_or_else(|| format!("{start:#x} does not save an edited message"))
 }
 
+fn moves_div(image: &Image, child: usize) -> bool {
+    image.function_bounds(child).is_some_and(|(start, end)| {
+        flow::walk(image, start, end, |insn, state| {
+            if matches!(insn.op, Op::Call(_))
+                && state.argument(0) == Value::Argument(0)
+                && state.argument(1) == Value::Argument(1)
+                && state.argument(2) == Value::Constant(0x88)
+            {
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        })
+        .is_some()
+    })
+}
+
 // The render focuses the field's editor by its id, and gives the emoji button, the handle after it, to `Div::child`.
-fn edit_field(image: &Image, (start, end): (usize, usize)) -> Result<Field, String> {
+fn edit_field(image: &Image, bounds: (usize, usize)) -> Result<Field, String> {
     let (field, first) = if image.arm64 { (0, 1) } else { (1, 2) };
+    emoji_child(image, bounds, field, first).or_else(|err| {
+        if image.arm64 {
+            return Err(err);
+        }
+        emoji_child(image, bounds, 0, first)
+    })
+}
+
+fn emoji_child(image: &Image, (start, end): (usize, usize), field: u8, first: u8) -> Result<Field, String> {
+    let leading = !image.arm64 && field == 0;
     let (mut editors, mut editor) = (Vec::new(), None);
+    let (mut named, mut previous) = (false, None);
     flow::walk(image, start, end, |insn, state| {
         match insn.op {
             Op::Load { mem, size: 0x10, .. } => {
@@ -449,13 +488,34 @@ fn edit_field(image: &Image, (start, end): (usize, usize)) -> Result<Field, Stri
             }
             Op::Call(_) => {
                 if let Some(editor) = editor {
-                    let child =
-                        call_target(image, insn.op).filter(|_| matches!(state.argument(first), Value::Stack(_)));
+                    let target = call_target(image, insn.op);
+                    let child = if !leading {
+                        target.filter(|_| matches!(state.argument(first.into()), Value::Stack(_)))
+                    } else if named {
+                        let wrapped = matches!(state.argument((first - 1).into()), Value::Stack(_))
+                            && previous.is_some()
+                            && state.argument(first.into()) == Value::Returned(previous);
+                        previous = target;
+                        let Some(child) = target.filter(|&child| wrapped && moves_div(image, child)) else {
+                            return ControlFlow::Continue(());
+                        };
+                        Some(child)
+                    } else if let Value::Address(id) = state.argument((first - 1).into())
+                        && image.read(id, 16) == Some(b"edit-field-emoji")
+                        && state.argument(first.into()) == Value::Constant(16)
+                    {
+                        named = true;
+                        previous = target;
+                        return ControlFlow::Continue(());
+                    } else {
+                        None
+                    };
                     return ControlFlow::Break(child.map(|child| Field {
                         render: start,
                         editor: editor as usize,
                         site: insn.at,
                         child,
+                        leading,
                     }));
                 }
                 editors.extend((0..3).filter_map(|n| match (state.argument(n), state.argument(n + 1)) {
@@ -567,7 +627,15 @@ pub fn install(image: &Image) -> String {
     ];
     if let Ok(field) = &found.field {
         EDITOR_OFFSET.store(field.editor, Ordering::Relaxed);
-        hooks.push((field.render, render_entry as *const () as usize, &RENDER));
+        #[cfg(target_arch = "x86_64")]
+        let entry = if field.leading {
+            leading_render_entry as *const () as usize
+        } else {
+            render_entry as *const () as usize
+        };
+        #[cfg(target_arch = "aarch64")]
+        let entry = render_entry as *const () as usize;
+        hooks.push((field.render, entry, &RENDER));
     }
     // SAFETY: each target starts its located function and each detour forwards every argument it takes, on arm64
     // `eq_edit_field_entry` keeps every argument register.
