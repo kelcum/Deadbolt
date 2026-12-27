@@ -1,3 +1,4 @@
+use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::{Instruction, Mnemonic, OpKind, Register};
@@ -61,6 +62,7 @@ struct Params {
     scale: f32,
     subpixel: [u8; 3],
     color: u8,
+    smooth: MaybeUninit<[u8; 8]>,
 }
 
 #[repr(C)]
@@ -282,14 +284,18 @@ unsafe extern "C-unwind" fn rasterize(
     let (given, size) = unsafe { (*params, *bounds) };
     // SAFETY: the trampoline shares the ABI that `locate` checked.
     let original: Draw = unsafe { core::mem::transmute(RASTERIZE.load(Ordering::Acquire)) };
-    let Some(number) = marked(&given).filter(|&number| number != HIDDEN) else {
+    let Some(number) = marked(&given) else {
+        // SAFETY: the arguments are the host's own.
+        return unsafe { original(out, system, params, bounds) };
+    };
+    if number == HIDDEN {
         let plain = Params {
-            glyph: given.glyph & if given.glyph & MARK == 0 { u32::MAX } else { 0xffff },
+            glyph: given.glyph & 0xffff,
             ..given
         };
         // SAFETY: the arguments are the host's own, with a glyph the font holds.
         return unsafe { original(out, system, &plain, bounds) };
-    };
+    }
     let pixels = paint(
         emoji_images::pixels(number).as_deref(),
         size.width.max(1) as u32,
@@ -383,6 +389,42 @@ fn reads_color(code: &[Instruction]) -> bool {
     })
 }
 
+fn reads_past(code: &[Instruction], arguments: &[Register]) -> bool {
+    let mut held = arguments.to_vec();
+    let mut past = false;
+    for ins in code {
+        let (to, from) = (ins.op0_register().full_register(), ins.op1_register().full_register());
+        if ins.memory_base() != Register::None
+            && held.contains(&ins.memory_base())
+            && ins.memory_index() == Register::None
+            && ins.mnemonic() != Mnemonic::Lea
+        {
+            past |= ins.memory_displacement64() + ins.memory_size().size() as u64 > size_of::<Params>() as u64;
+        }
+        if ins.op0_kind() == OpKind::Register && !matches!(ins.mnemonic(), Mnemonic::Cmp | Mnemonic::Test | Mnemonic::Push) {
+            held.retain(|&register| register != to);
+            if ins.mnemonic() == Mnemonic::Mov && ins.op1_kind() == OpKind::Register && held.contains(&from) {
+                held.push(to);
+            }
+        }
+        if ins.mnemonic() == Mnemonic::Call {
+            held.retain(|&register| {
+                !matches!(
+                    register,
+                    Register::RAX
+                        | Register::RCX
+                        | Register::RDX
+                        | Register::R8
+                        | Register::R9
+                        | Register::R10
+                        | Register::R11
+                )
+            });
+        }
+    }
+    past
+}
+
 fn writes_glyph(code: &[Instruction]) -> bool {
     let store = |ins: &Instruction, offset: u64, kind: Mnemonic, size: usize| {
         ins.mnemonic() == kind
@@ -454,6 +496,9 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     }
     if !reads_color(&drawn) || !stores_through_one(&drawn, &[0, 4, 8, 0x10, 0x18]) {
         return Err("glyph drawing changed shape".to_owned());
+    }
+    if [&measured, &drawn].into_iter().any(|code| reads_past(code, &[Register::R8])) {
+        return Err("glyph parameters grew".to_owned());
     }
     if !stores_through_one(&shaped, &[0, 8, 0x10, 0x18, 0x20, 0x24, 0x2c]) {
         return Err("line layout changed shape".to_owned());
@@ -537,10 +582,63 @@ mod tests {
         assert_eq!(size_of::<Glyph>(), 0x18);
         assert_eq!(size_of::<Run>(), 0x40);
         assert_eq!(size_of::<Line>(), 0x30);
-        assert_eq!(size_of::<Params>(), 0x18);
+        assert_eq!(size_of::<Params>(), 0x20);
         assert_eq!(size_of::<Measured>(), 0x14);
         assert_eq!(size_of::<Drawn>(), 0x20);
         assert_eq!(std::mem::offset_of!(Params, color), 0x17);
+        assert_eq!(std::mem::offset_of!(Params, smooth), 0x18);
+    }
+
+    #[test]
+    fn letters_reach_the_host_untouched() {
+        static SEEN: std::sync::Mutex<Vec<[usize; 4]>> = std::sync::Mutex::new(Vec::new());
+        unsafe extern "C-unwind" fn host_bounds(out: *mut Measured, system: usize, params: *const Params) -> *mut Measured {
+            SEEN.lock().unwrap().push([out as usize, system, params as usize, 0]);
+            let bounds = Bounds { x: 1, y: -9, width: 6, height: 9 };
+            unsafe { out.write(Measured { failed: 0, bounds }) };
+            out
+        }
+        unsafe extern "C-unwind" fn host_draw(
+            out: *mut Drawn,
+            system: usize,
+            params: *const Params,
+            bounds: *const Bounds,
+        ) -> *mut Drawn {
+            SEEN.lock().unwrap().push([out as usize, system, params as usize, bounds as usize]);
+            let (width, height) = unsafe { ((*bounds).width, (*bounds).height) };
+            let smooth = unsafe { (*params).smooth.assume_init()[0] };
+            let len = (width * height) as usize * if smooth == 0 { 1 } else { 3 };
+            unsafe { out.write(Drawn { width, height, capacity: len, pixels: std::ptr::null_mut(), len }) };
+            out
+        }
+        BOUNDS.store(host_bounds as *const () as usize, Ordering::Release);
+        RASTERIZE.store(host_draw as *const () as usize, Ordering::Release);
+        for (glyph, smooth, pixels) in [(36, 1, 162), (36, 0, 54), (0xffff, 1, 162), (MARK | u32::from(HIDDEN) << 16 | 7, 1, 162)] {
+            let params = Params {
+                font: 3,
+                glyph,
+                font_size: 16.0,
+                scale: 1.0,
+                subpixel: [0; 3],
+                color: 0,
+                smooth: MaybeUninit::new([smooth, 0, 0, 0, 0, 0, 0, 0]),
+            };
+            let mut measured = MaybeUninit::<Measured>::uninit();
+            let mut drawn = MaybeUninit::<Drawn>::uninit();
+            let size = Bounds { x: 1, y: -9, width: 6, height: 9 };
+            let (bounds, drawn_len) = unsafe {
+                measure(measured.as_mut_ptr(), 5, &params);
+                rasterize(drawn.as_mut_ptr(), 5, &params, &size);
+                (measured.assume_init_ref().bounds, drawn.assume_init_ref().len)
+            };
+            assert_eq!(drawn_len, pixels);
+            let seen = std::mem::take(&mut *SEEN.lock().unwrap());
+            if glyph & MARK == 0 {
+                assert_eq!(bounds, size);
+                assert_eq!(seen[0], [measured.as_ptr() as usize, 5, &raw const params as usize, 0]);
+                assert_eq!(seen[1][2..], [&raw const params as usize, &raw const size as usize]);
+            }
+        }
     }
 
     #[test]

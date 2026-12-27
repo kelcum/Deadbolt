@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use iced_x86::{FlowControl, Mnemonic, OpKind, Register};
 use serde_json::Value;
 
-use super::locate::{functions_referencing, x86_code, x86_entry};
+use super::locate::{functions_referencing, pe_guard_dispatch_slot, x86_code};
 use crate::plugin_api::{extensions, notifications};
 use crate::plugins::natives;
 use crate::utils::flow;
@@ -88,6 +88,7 @@ fn keeps_the_flag(image: &Image, start: usize, end: usize) -> bool {
 fn forwards_to_the_voice_host(image: &Image, setter: usize) -> Result<usize, String> {
     let (start, end) = image.function_bounds(setter).ok_or("the chat setter has no bounds")?;
     let hosts = functions_referencing(image, b"channel_list_calls before the app registered its workspace host");
+    let dispatch = pe_guard_dispatch_slot(image);
     let mut asked = false;
     let forwarded = flow::walk(image, start, end, |ins, state| match ins.op {
         Op::Call(Target::Direct(host)) if !asked && hosts.contains(&host) => {
@@ -95,15 +96,18 @@ fn forwards_to_the_voice_host(image: &Image, setter: usize) -> Result<usize, Str
             ControlFlow::Continue(())
         }
         Op::Call(_) => ControlFlow::Break(false),
-        Op::Jump(Target::Slot(_)) => ControlFlow::Break(
-            asked && [0, 2].into_iter().all(|index| state.argument(index as usize) == flow::Value::Argument(index)),
+        Op::Jump(Target::Slot(slot)) => ControlFlow::Break(
+            asked && Some(slot) == dispatch && [0, 2].into_iter().all(|index| state.argument(index as usize) == flow::Value::Argument(index)),
         ),
         _ => ControlFlow::Continue(()),
     });
-    if forwarded != Some(true) || !keeps_the_flag(image, start, end) {
+    let on_stack = x86_code(image, start, end)
+        .iter()
+        .any(|ins| matches!(ins.memory_base(), Register::RSP | Register::RBP));
+    if forwarded != Some(true) || on_stack || !keeps_the_flag(image, start, end) {
         return Err(format!("{:#x} does not forward to the voice host", setter - image.base));
     }
-    x86_entry(image, setter, 3)
+    Ok(setter)
 }
 
 fn locate(image: &Image) -> Result<usize, String> {
