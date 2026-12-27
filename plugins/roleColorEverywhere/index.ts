@@ -1,16 +1,9 @@
-import { refreshMessageAccessories, removeMessageAccessory } from "@api/MessageAccessories";
+import { refreshMessageAccessories } from "@api/MessageAccessories";
 import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
-import { addMentionAccessory } from "@utils/mentionAccessory";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
-    mentionsBelow: {
-        type: OptionType.BOOLEAN,
-        default: false,
-        description: "List tagged people and roles in their role color below the message.",
-        onChange: () => refreshMessageAccessories(),
-    },
     chatMentions: {
         type: OptionType.BOOLEAN,
         default: true,
@@ -69,13 +62,6 @@ definePlugin({
     isVencord: true,
     settings,
 
-    start() {
-        addMentionAccessory("RoleColorEverywhere");
-        refreshMessageAccessories();
-    },
-
-    stop() {
-        removeMessageAccessory("RoleColorEverywhere");
-        refreshMessageAccessories();
-    },
+    start: refreshMessageAccessories,
+    stop: refreshMessageAccessories,
 });

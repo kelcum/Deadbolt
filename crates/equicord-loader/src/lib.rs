@@ -311,6 +311,8 @@ fn on_attach() {
         #[cfg(all(windows, target_arch = "x86_64"))]
         status.push(patches::highlight_words::install(host));
         #[cfg(all(windows, target_arch = "x86_64"))]
+        status.push(patches::mention_tags::install(host));
+        #[cfg(all(windows, target_arch = "x86_64"))]
         status.push(patches::side_chat::install(host));
         status.push(patches::authorize_page::install(host));
         status.push(patches::account_panel_server_profile::install(host));
