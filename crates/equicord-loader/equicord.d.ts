@@ -950,6 +950,8 @@ declare namespace Equicord {
         /** Adds, replaces or with null removes your activity under `id`. It goes out with Phoenix's own activities in
          * every presence update. */
         setLocalActivity?(id: string, activity: Record<string, any> | null): boolean;
+        /** The presence Phoenix last sent or connected with, null before the first one. */
+        lastPresence?(): Record<string, any> | null;
         /** Rounds relative times like "3 days ago" down instead of to the nearest unit. */
         setRelativeTimeFloor?(enabled: boolean): boolean;
         /** Keeps avatars, icons, banners, decorations, nameplates, status emojis and role gradients still, even on hover

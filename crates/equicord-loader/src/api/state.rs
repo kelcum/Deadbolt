@@ -2222,7 +2222,9 @@ pub fn hydrate_channel_async(channel_id: u64) {
                 Ok(resp) => format!("status {}", resp.status),
                 Err(err) => err,
             };
-            if let Some(map) = HYDRATED_CHANNELS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            if reason != "status 429"
+                && let Some(map) = HYDRATED_CHANNELS.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+            {
                 map.remove(&channel_id);
             }
             if reason == "Discord is not ready yet" {

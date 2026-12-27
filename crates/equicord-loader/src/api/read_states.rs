@@ -193,7 +193,7 @@ impl ReadStates {
     pub(super) fn cached(user: u64) -> Option<Vec<[u64; 5]>> {
         crate::sqlite::Db::cache(user)?.rows(
             c"WITH guilds AS MATERIALIZED (
-                SELECT substr(k, 22) AS channel, substr(k, 1, 20) AS guild FROM channels
+                SELECT CAST(substr(k, 22) AS TEXT) AS channel, substr(k, 1, 20) AS guild FROM channels
             )
             SELECT k,
             json_extract(CAST(v AS TEXT), '$.last_message_id'),

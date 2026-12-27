@@ -52,17 +52,26 @@ fn outgoing(_: &str, payload: &str) -> Verdict {
     }
 }
 
+pub fn listen() {
+    LISTEN.call_once(|| {
+        let owner = Owner::new();
+        gateway::before(owner, "equicord:out:PRESENCE_UPDATE", outgoing);
+        gateway::before(owner, "equicord:out:IDENTIFY", outgoing);
+    });
+}
+
+pub fn last(_: &Value) -> Result<Value, String> {
+    let presence = PHOENIX_PRESENCE.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(presence.clone().map_or(Value::Null, Value::Object))
+}
+
 pub fn set(args: &Value) -> Result<Value, String> {
     let id = args[0].as_str().ok_or("setLocalActivity expects an id string")?;
     let activity = &args[1];
     if !activity.is_null() && !activity.is_object() {
         return Err("setLocalActivity expects an activity object or null".to_owned());
     }
-    LISTEN.call_once(|| {
-        let owner = Owner::new();
-        gateway::before(owner, "equicord:out:PRESENCE_UPDATE", outgoing);
-        gateway::before(owner, "equicord:out:IDENTIFY", outgoing);
-    });
+    listen();
     {
         let mut local = ACTIVITIES.lock().unwrap_or_else(|e| e.into_inner());
         let at = local.iter().position(|(key, _)| key == id);
@@ -111,6 +120,8 @@ mod tests {
             PHOENIX_PRESENCE.lock().unwrap().as_ref().unwrap()["activities"],
             json!([game])
         );
+
+        assert_eq!(last(&Value::Null).unwrap()["activities"], json!([game]));
 
         let identify = json!({ "op": 2, "name": "IDENTIFY", "d": { "token": "t", "presence": { "activities": [] } } });
         let Verdict::Replace(sent) = outgoing("", &identify.to_string()) else {

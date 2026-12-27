@@ -28,6 +28,7 @@ export const setMusicLyrics = equicord.native.setMusicLyrics?.bind(equicord.nati
 export const setExternalMusicState = equicord.native.setExternalMusicState?.bind(equicord.native);
 export const setMicLoopback = equicord.native.setMicLoopback?.bind(equicord.native);
 export const setStreamerMode = equicord.native.setStreamerMode?.bind(equicord.native);
+export const lastPresence = equicord.native.lastPresence?.bind(equicord.native);
 export const setLocalActivity = equicord.native.setLocalActivity?.bind(equicord.native);
 export const setMemberBanners = equicord.native.setMemberBanners?.bind(equicord.native);
 export const setEditUserBanners = equicord.native.setEditUserBanners?.bind(equicord.native);
