@@ -241,11 +241,13 @@ impl Job {
                 }
                 reader.limits(limits);
                 let mut decoder = reader.into_decoder()?;
+                if decoder.total_bytes() > 64 << 20 {
+                    return Err("The image is too large.".into());
+                }
                 let orientation = decoder.orientation()?;
                 let mut image = DynamicImage::from_decoder(decoder)?;
                 image.apply_orientation(orientation);
-                let image = image.into_rgba8();
-                return Ok(Output::Frames(vec![Frame::new(image)]));
+                return Ok(Output::Frames(vec![Frame::new(image.into_rgba8())]));
             }
             Self::Text {
                 text,

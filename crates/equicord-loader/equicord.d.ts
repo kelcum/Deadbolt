@@ -448,6 +448,17 @@ declare namespace Equicord {
     }
 
     /** A number for INTEGER and NUMBER, a boolean for BOOLEAN, the id for USER, CHANNEL, ROLE and MENTIONABLE. */
+    interface DraftUpload {
+        id: string;
+        filename: string;
+        size: number;
+        spoiler: boolean;
+        description: string | null;
+        mimeType: string | null;
+        /** Null for pasted images, which have no file. */
+        path: string | null;
+    }
+
     interface CloudUpload {
         id: string;
         filename: string;
@@ -1917,6 +1928,17 @@ declare const equicord: {
         /** False when cancelled. */
         /** Stage an encoded image in this channel’s composer without sending it. */
         attachImage?(channelId: string, bytes: Uint8Array): Promise<boolean>;
+        /** The attachments waiting in the open channel's draft. Every call rejects when that channel is not open or the attachment is gone. */
+        readonly draft: {
+            list(channelId: string): Promise<Equicord.DraftUpload[]>;
+            /** Rejects past 32 MiB. */
+            bytes(channelId: string, id: string): Promise<Uint8Array>;
+            /** Fields left out keep their value. */
+            edit(channelId: string, id: string, changes: { filename?: string; description?: string | null; spoiler?: boolean; }): Promise<boolean>;
+            /** Moves it to that place in the list. */
+            move(channelId: string, id: string, index: number): Promise<boolean>;
+            remove(channelId: string, id: string): Promise<boolean>;
+        };
         saveBytes(defaultName: string, bytes: Uint8Array, options?: boolean | { openText?: boolean; }): Promise<boolean>;
         /** level 0 stores, 1 to 9 deflate, defaults to 6. */
         zipSync(files: Record<string, Uint8Array>, options?: { level?: number }): Uint8Array;

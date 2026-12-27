@@ -616,6 +616,26 @@ pub(crate) unsafe fn paste_link(state: *mut u8, item: *const [usize; 3], cx: *co
     true
 }
 
+pub(crate) fn with_pane(app: *mut c_void, channel: u64, run: impl FnMut(*mut c_void, *mut c_void)) {
+    let Some(fields) = FIELDS.get() else { return };
+    let view = PANES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .filter(|pane| pane.channel == channel)
+        .max_by_key(|pane| pane.seen)
+        .map(|pane| pane.view);
+    let Some(view) = view else { return };
+    if channel != extensions::live_context().channel_id || open_channel::update_entity().is_none() {
+        return;
+    }
+    // SAFETY: the same entity map lookup as for the editor, on the app thread.
+    if unsafe { editor_state(fields, app as usize, view[0]) }.is_null() {
+        return;
+    }
+    open_channel::update(app, view, "discord_desktop_chat::chat::pane::ChatPaneView", run);
+}
+
 pub(crate) fn attach_image(channel: u64, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     if !cfg!(all(windows, target_arch = "x86_64")) || channel == 0 || channel != extensions::live_context().channel_id {
@@ -660,32 +680,11 @@ pub(crate) fn attach_image(channel: u64, bytes: &[u8]) -> Result<(), String> {
         drop(file);
         let (done, wait) = std::sync::mpsc::channel();
         if !notifications::run_on_app(move |app| {
-            let Some(fields) = FIELDS.get() else { return };
-            let view = PANES
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .values()
-                .filter(|pane| pane.channel == channel)
-                .max_by_key(|pane| pane.seen)
-                .map(|pane| pane.view);
-            let Some(view) = view else { return };
-            if channel != extensions::live_context().channel_id || open_channel::update_entity().is_none() {
-                return;
-            }
-            // SAFETY: the same entity map lookup as for the editor, on the app thread.
-            if unsafe { editor_state(fields, app as usize, view[0]) }.is_null() {
-                return;
-            }
-            open_channel::update(
-                app,
-                view,
-                "discord_desktop_chat::chat::pane::ChatPaneView",
-                |pane, cx| {
-                    // SAFETY: update leases the current pane and its Context for the call.
-                    let added = unsafe { crate::patches::auto_zipper::add_generated(pane, cx, &filename) };
-                    let _ = done.send(added);
-                },
-            );
+            with_pane(app, channel, |pane, cx| {
+                // SAFETY: update leases the current pane and its Context for the call.
+                let added = unsafe { crate::patches::auto_zipper::add_generated(pane, cx, &filename) };
+                let _ = done.send(added);
+            });
         }) {
             return Err("The chat window is not ready.".to_owned());
         }

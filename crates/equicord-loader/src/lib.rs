@@ -318,6 +318,7 @@ fn on_attach() {
         status.push(crate::plugin_api::composer::install(host));
         status.push(crate::plugin_api::self_video::install(host));
         status.push(patches::anonymise_file_names::install(host));
+        status.push(patches::draft_uploads::install(host));
         status.push(patches::auto_zipper::install(host));
         status.push(patches::edit_attachments::install(host));
         status.push(patches::always_animate::install(host));

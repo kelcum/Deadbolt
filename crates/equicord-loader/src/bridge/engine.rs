@@ -245,6 +245,13 @@ fn host_object<'js>(ctx: &Ctx<'js>, shared: &Arc<Shared>, name: &str) -> rquickj
     )?;
     let owner = name.to_owned();
     host.set(
+        "draftUploads",
+        Function::new(ctx.clone(), move |id: u32, channel: String, op: String, args: String| {
+            host::draft_uploads(&owner, id, &channel, op, &args);
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
         "saveBytes",
         Function::new(
             ctx.clone(),

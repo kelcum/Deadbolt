@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use super::draft_uploads;
 use super::locate::{functions_referencing, read_u32, x86_code, x86_entry, x86_has_immediate};
 use crate::api::{SharedString, settings_model};
 use crate::components::gpui::{self, Gpui};
@@ -66,6 +67,13 @@ static CLICK: Vtable = Vtable {
     call: [clicked as *const c_void; 3],
 };
 
+static CROP: Vtable = Vtable {
+    drop: 0,
+    size: size_of::<u64>(),
+    align: align_of::<u64>(),
+    call: [cropped as *const c_void; 3],
+};
+
 fn anonymised(upload: u64) -> bool {
     TOGGLED
         .lock()
@@ -86,9 +94,39 @@ unsafe extern "C-unwind" fn clicked(upload: *const u64, _event: *const c_void, w
     gpui::with_window(app, window, || Gpui::notify_current_view(app));
 }
 
-fn button(upload: u64) -> Option<Button> {
+unsafe extern "C-unwind" fn cropped(upload: *const u64, _event: *const c_void, _window: *mut c_void, _app: *mut c_void) {
+    // SAFETY: the Rc's value is the upload id the button was built for.
+    let upload = unsafe { upload.read() };
+    if let Some(channel) = draft_uploads::croppable(upload) {
+        crate::bridge::dispatch_event(
+            "equicord:crop-upload",
+            serde_json::json!({ "channelId": channel.to_string(), "uploadId": upload.to_string() }),
+        );
+    }
+}
+
+fn anonymise_button(upload: u64) -> Option<Button> {
     let on = anonymised(upload);
-    let path = if on { "icons/ShieldUser.svg" } else { "icons/IdCard.svg" };
+    button(
+        upload,
+        if on { "icons/ShieldUser.svg" } else { "icons/IdCard.svg" },
+        "tile-anonymise",
+        if on {
+            "Using anonymous file name"
+        } else {
+            "Using normal file name"
+        },
+        &CLICK,
+    )
+}
+
+fn button(
+    upload: u64,
+    path: &str,
+    name: &'static str,
+    label: &'static str,
+    click_vtable: &'static Vtable,
+) -> Option<Button> {
     let icon = gpui::ICONS.get()?.iter().find(|(name, _)| name == path)?.1;
     let click = *CLICKS
         .lock()
@@ -104,14 +142,10 @@ fn button(upload: u64) -> Option<Button> {
     Some(Button {
         id_kind: NAMED_INTEGER,
         id: upload,
-        id_name: SharedString::new("tile-anonymise"),
-        label: SharedString::new(if on {
-            "Using anonymous file name"
-        } else {
-            "Using normal file name"
-        }),
+        id_name: SharedString::new(name),
+        label: SharedString::new(label),
         click: click as *const Click,
-        click_vtable: &CLICK,
+        click_vtable,
         icon,
         flags: [0; 6],
     })
@@ -142,14 +176,21 @@ extern "C-unwind" fn detour<const SIZE: usize>(row: *mut Row<SIZE>, added: *mut 
             uploads.push(upload);
         }
     }
-    let ours = upload
+    let crop = upload
+        .filter(|&upload| {
+            settings_model::get_or("plugins.PasteCrop.enabled", false) && draft_uploads::croppable(upload).is_some()
+        })
+        .and_then(|upload| button(upload, "icons/Crop.svg", "tile-crop", "Crop or hide parts", &CROP));
+    let anonymise = upload
         .filter(|_| settings_model::get_or("plugins.AnonymiseFileNames.enabled", false))
-        .and_then(button);
-    let Some(mut ours) = ours else {
-        return original(row, added);
-    };
-    let mut row = original(row, &mut ours);
-    original(&mut row, added)
+        .and_then(anonymise_button);
+    let mut built: Option<Row<SIZE>> = None;
+    for mut ours in [crop, anonymise].into_iter().flatten() {
+        let into = built.as_mut().map_or(row, |row| row);
+        let next = original(into, &mut ours);
+        built = Some(next);
+    }
+    original(built.as_mut().map_or(row, |row| row), added)
 }
 
 fn locate(image: &Image) -> Result<(usize, usize), String> {

@@ -1217,6 +1217,178 @@ fn image_commands_export_animations_resized_gifs_and_avatar_clouds_locally() {
     }
 }
 
+const DRAFT: &str = r#"
+    const pixels = new Uint8Array(40 * 20 * 4);
+    for (let i = 0; i < 40 * 20; i++) pixels.set([i % 40 * 6, 100, 200, 255], i * 4);
+    const picture = equicord.images.encodePng({ width: 40, height: 20, data: pixels, delay: 0 });
+    const draft = [
+        { id: "1", filename: "first.png", size: 1, spoiler: false, description: null, mimeType: "image/png", path: null },
+        { id: "2", filename: "second.jpg", size: 1, spoiler: true, description: "words", mimeType: "image/jpeg", path: null },
+        { id: "3", filename: "third.zip", size: 1, spoiler: false, description: null, mimeType: null, path: null },
+    ];
+    let options;
+    let body;
+    const at = id => draft.findIndex(upload => upload.id === id);
+    const report = extra => equicord.storage.set("result", { draft: draft.map(({ id, filename, spoiler, description }) => [id, filename, spoiler, description]), body: JSON.stringify(body), ...extra });
+    const modal = {
+        id: 1, native: true,
+        previewPng: () => "preview",
+        update(next) { if (next.body) body = next.body; report(); return true; },
+        close() { options.onClose?.(); report({ closed: true }); return true; },
+    };
+    const files = {
+        ...equicord.files,
+        async attachImage(channelId, bytes) {
+            const [{ width, height, data }] = await equicord.images.decode(bytes);
+            equicord.storage.set("image", [channelId, width, height, [...data.subarray((5 * width + 5) * 4, (5 * width + 5) * 4 + 4)], [...data.subarray(0, 4)]]);
+            draft.push({ id: "9", filename: "image-1.png", size: 1, spoiler: false, description: null, mimeType: "image/png", path: null });
+            return true;
+        },
+        draft: {
+            list: async () => draft.map(upload => ({ ...upload })),
+            bytes: () => picture,
+            edit: async (_, id, changes) => !!Object.assign(draft[at(id)], changes),
+            move: async (_, id, index) => { const [upload] = draft.splice(at(id), 1); draft.splice(index, 0, upload); return true; },
+            remove: async (_, id) => !!draft.splice(at(id), 1),
+        },
+    };
+    const open = given => { options = given; body = given.body; return modal; };
+    equicord.gateway.on("TEST_ACTION", ({ action, value }) => options.onAction(action, value));
+"#;
+
+fn draft_plugin(rig: &mut Rig, name: &str) {
+    settings_model::set(&format!("plugins.{name}.enabled"), true);
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with(&format!("// @name {name}\n")))
+        .unwrap();
+    rig.load(
+        name,
+        &[
+            DRAFT,
+            "((equicord) => {",
+            code,
+            r#"})({...equicord, files, ui: {...equicord.ui, modals: {...equicord.ui.modals, open}},
+                stores: {...equicord.stores, activeChannelId: () => "5"}});"#,
+        ]
+        .concat(),
+    );
+}
+
+fn settle(rig: &mut Rig, name: &str, done: impl Fn(&Value) -> bool) -> Value {
+    for _ in 0..200 {
+        rig.engine.fire_all_timers();
+        let storage = rig.storage(name);
+        if done(&storage) {
+            return storage;
+        }
+        let Ok(task) = rig.tasks.recv_timeout(Duration::from_secs(3)) else {
+            break;
+        };
+        rig.engine.handle(task);
+    }
+    panic!("{name} did not finish: {}", rig.storage(name));
+}
+
+fn act(rig: &mut Rig, action: &str, value: &str) {
+    rig.after("TEST_ACTION", &json!({ "action": action, "value": value }).to_string());
+}
+
+#[test]
+fn paste_crop_replaces_the_upload_in_place() {
+    for (style, tool, size, covered) in [
+        ("solid", "hide", [40, 20], json!([0, 0, 0, 255])),
+        ("pixelate", "hide", [40, 20], Value::Null),
+        ("blur", "hide", [40, 20], Value::Null),
+        ("solid", "crop", [20, 10], json!([90, 100, 200, 255])),
+    ] {
+        let mut rig = Rig::new();
+        settings_model::put("plugins.PasteCrop.coverStyle", json!(style));
+        draft_plugin(&mut rig, "PasteCrop");
+        rig.after("equicord:crop-upload", r#"{"channelId":"5","uploadId":"2"}"#);
+        let ready = |storage: &Value| {
+            storage["result"]["body"]
+                .as_str()
+                .is_some_and(|body| body.contains("\"pointer\":\"drag\""))
+        };
+        settle(&mut rig, "PasteCrop", ready);
+        act(&mut rig, tool, "");
+        let start = if tool == "crop" { "0.25,0.25" } else { "0,0" };
+        let end = if tool == "crop" { "0.75,0.75" } else { "0.5,0.5" };
+        act(&mut rig, "image-pointer", &format!("down,{start}"));
+        act(&mut rig, "image-pointer", &format!("drag,{end}"));
+        act(&mut rig, "image-pointer", &format!("up,{end}"));
+        settle(&mut rig, "PasteCrop", |storage| {
+            storage["result"]["body"]
+                .as_str()
+                .is_some_and(|body| body.contains(r#""label":"Undo","action":"undo","size":"small","variant":"secondary","disabled":false"#))
+        });
+        act(&mut rig, "save", "");
+        let storage = settle(&mut rig, "PasteCrop", |storage| storage["result"]["closed"] == true);
+        assert_eq!(
+            storage["result"]["draft"],
+            json!([
+                ["1", "first.png", false, null],
+                ["9", "second.png", true, "words"],
+                ["3", "third.zip", false, null]
+            ])
+        );
+        let image = &storage["image"];
+        assert_eq!((&image[0], &image[1], &image[2]), (&json!("5"), &json!(size[0]), &json!(size[1])));
+        if covered.is_null() {
+            assert_ne!(image[3], json!([30, 100, 200, 255]), "{style}");
+            assert_ne!(image[4], json!([0, 100, 200, 255]), "{style}");
+        } else {
+            assert_eq!(image[3], covered, "{style} {tool}");
+        }
+        rig.disable("PasteCrop");
+    }
+}
+
+#[test]
+fn upload_queue_reorders_renames_and_removes() {
+    let mut rig = Rig::new();
+    draft_plugin(&mut rig, "UploadQueue");
+    rig.click("chat_button", "UploadQueue", "upload-queue", json!({"channelId":"5"}));
+    let names = |storage: &Value| -> Vec<String> {
+        storage["result"]["draft"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|upload| upload[1].as_str().map(str::to_owned))
+            .collect()
+    };
+    let shows = |storage: &Value, text: &str| storage["result"]["body"].as_str().is_some_and(|body| body.contains(text));
+    settle(&mut rig, "UploadQueue", |storage| shows(storage, "3 pending attachments"));
+    act(&mut rig, "down:1", "");
+    settle(&mut rig, "UploadQueue", |storage| {
+        names(storage) == ["second.jpg", "first.png", "third.zip"] && shows(storage, "1. second.jpg")
+    });
+    act(&mut rig, "rename:3", "");
+    act(&mut rig, "name", "a/b.zip");
+    act(&mut rig, "save:3", "");
+    settle(&mut rig, "UploadQueue", |storage| shows(storage, "3. a_b.zip"));
+    act(&mut rig, "remove:1", "");
+    let storage = settle(&mut rig, "UploadQueue", |storage| shows(storage, "Confirm remove"));
+    assert_eq!(names(&storage).len(), 3);
+    act(&mut rig, "remove:1", "");
+    settle(&mut rig, "UploadQueue", |storage| names(storage) == ["second.jpg", "a_b.zip"]);
+    rig.disable("UploadQueue");
+}
+
+#[test]
+fn draft_uploads_reject_when_the_client_has_none() {
+    let mut rig = Rig::new();
+    rig.load(
+        "DraftTest",
+        r#"equicord.definePlugin({ start() {
+            equicord.files.draft.list("5").catch(error => equicord.storage.set("error", error.message));
+        } });"#,
+    );
+    let storage = settle(&mut rig, "DraftTest", |storage| !storage["error"].is_null());
+    assert_eq!(storage["error"], "Draft attachments are not available on this Discord version.");
+}
+
 #[test]
 fn image_layers_clip_and_round_trip_through_png_and_animated_gif() {
     let mut rig = Rig::new();
