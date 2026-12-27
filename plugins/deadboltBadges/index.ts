@@ -1,7 +1,11 @@
-import { BadgePosition, BadgeRarity, type ProfileBadge } from "@api/Badges";
+import { arrangeBadges, BadgePosition, BadgeRarity, getEveryBadge, type ProfileBadge } from "@api/Badges";
 import * as DataStore from "@api/DataStore";
+import { refreshMessageDecorations } from "@api/MessageDecorations";
+import { definePluginSettings } from "@api/Settings";
+import { UserStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
-import definePlugin from "@utils/types";
+import { showToast } from "@utils/native";
+import definePlugin, { OptionType } from "@utils/types";
 
 import { BADGE_CACHE_KEY, type CustomBadge } from "../shared/customBadges";
 
@@ -19,6 +23,7 @@ interface TeamBadge {
     icon: string;
     rarity: ProfileBadge["rarity"];
     users: string[];
+    colors: string[];
     role?: RoleKey;
     tip?: string;
     obtainedAt?: string;
@@ -35,7 +40,7 @@ interface Rendered {
 interface Remote {
     custom: CustomBadge[];
     rendered: Rendered;
-    roles: Partial<Record<RoleKey, { name: string; subtitle?: string; detail: string; }>>;
+    roles: Partial<Record<RoleKey, { name: string; subtitle?: string; detail: string; colors?: [string, string]; }>>;
     prefs: Record<string, { hidden: string[]; }>;
 }
 
@@ -49,6 +54,7 @@ const team: TeamBadge[] = [
         icon: "avoraCreatorLogo.png",
         rarity: BadgeRarity.MYTHIC,
         users: ["814591199071567873"],
+        colors: ["#f4efe6", "#c9b896", "#fffaf0", "#dccdb0"],
     },
     {
         id: "null_creator_badge",
@@ -57,6 +63,7 @@ const team: TeamBadge[] = [
         icon: "nullCreatorLogo.png",
         rarity: BadgeRarity.MYTHIC,
         users: ["1555246495840600183", "814591199071567873"],
+        colors: ["#e9eef4", "#9aa3ae", "#ffffff", "#c3ccd6"],
     },
     {
         id: "deadbolt_creator_badge",
@@ -65,6 +72,7 @@ const team: TeamBadge[] = [
         icon: "deadboltCreatorLogo.png",
         rarity: BadgeRarity.MYTHIC,
         users: [K3.id],
+        colors: ["#e9eef4", "#a7b1bd", "#ffffff", "#c3ccd6"],
         role: "owner",
         tip: "Forged September 23, 2026",
         obtainedAt: "2026-09-23T12:00:00.000Z",
@@ -76,6 +84,7 @@ const team: TeamBadge[] = [
         icon: "noctCreatorLogo.png",
         rarity: BadgeRarity.MYTHIC,
         users: [K3.id],
+        colors: ["#d8e5d9", "#a3d9b4", "#78ffaa", "#a3d9b4", "#d8e5d9"],
         tip: "Woke up October 7, 2026",
         obtainedAt: "2026-10-07T12:00:00.000Z",
     },
@@ -86,6 +95,7 @@ const team: TeamBadge[] = [
         icon: "roleIcons/vitraCreator.png",
         rarity: BadgeRarity.MYTHIC,
         users: [K3.id],
+        colors: ["#f6efe4", "#f3c79d", "#c9a6e8", "#f3c79d", "#f6efe4"],
         tip: "Crafted October 7, 2026",
         obtainedAt: "2026-10-07T12:00:00.000Z",
     },
@@ -96,6 +106,7 @@ const team: TeamBadge[] = [
         icon: "ruinednzBadge.png",
         rarity: BadgeRarity.MYTHIC,
         users: ["587048736719503381"],
+        colors: ["#ffffff", "#6b6b6b", "#ffffff", "#a8a8a8"],
     },
     {
         id: "deadbolt_contributor_badge",
@@ -104,6 +115,7 @@ const team: TeamBadge[] = [
         icon: "roleIcons/deadboltContributor.png",
         rarity: BadgeRarity.EPIC,
         users: [Zot.id, m0pu.id, dxcoy.id, maws.id],
+        colors: ["#e9eef4", "#a7b1bd", "#ffffff", "#c9d0d8"],
         role: "contributor",
     },
     {
@@ -112,7 +124,8 @@ const team: TeamBadge[] = [
         detail: "Made a plugin that ships with Deadbolt.",
         icon: "roleIcons/pluginCreator.png",
         rarity: BadgeRarity.EPIC,
-        users: [Zot.id, dxcoy.id, maws.id, reqon.id],
+        users: [Zot.id, m0pu.id, dxcoy.id, maws.id, reqon.id],
+        colors: ["#dfe4ea", "#8f98a4", "#f2f5f8", "#aab3be"],
         role: "plugin_creator",
     },
 ];
@@ -130,7 +143,7 @@ async function getCustomBadges() {
     const { badges } = await getJson<{ badges?: PublishedBadge[]; }>(`${API}/published`).catch(() => ({ badges: undefined }));
     const list = badges ?? await getJson<PublishedBadge[]>(`${ICONS}/requested/badges.json`);
     if (!Array.isArray(list)) throw new Error("the badge list is not a list");
-    return list.map(({ id, users, name, shared, request }) => ({ id, users: users.map(String), name, shared: shared?.map(String), pair: request?.pair }));
+    return list.map(({ id, users, name, shared, colors, request }) => ({ id, colors, users: users.map(String), name, shared: shared?.map(String), pair: request?.pair }));
 }
 
 async function refresh() {
@@ -152,7 +165,7 @@ async function refresh() {
     await DataStore.set(BADGE_CACHE_KEY, remote);
 }
 
-function teamBadge({ id, name, detail, icon, rarity, role, tip, obtainedAt }: TeamBadge): ProfileBadge {
+function teamBadge({ id, name, detail, icon, colors, rarity, role, tip, obtainedAt }: TeamBadge): ProfileBadge {
     const edit = role && remote.roles[role];
     const image = role ? remote.rendered.roles[role] : remote.rendered.team?.[id];
     const subtitle = edit?.subtitle?.includes("{plugins}") ? undefined : edit?.subtitle;
@@ -165,6 +178,7 @@ function teamBadge({ id, name, detail, icon, rarity, role, tip, obtainedAt }: Te
         detail: edit?.detail || detail,
         key: line ? `${edit?.name || name}\n${line}` : edit?.name || name,
         obtainedAt,
+        colors: edit?.colors ? [...edit.colors, "#ffffff", edit.colors[0]] : colors,
         infoLabel: "Deadbolt",
         rarity,
         iconSrc,
@@ -173,7 +187,7 @@ function teamBadge({ id, name, detail, icon, rarity, role, tip, obtainedAt }: Te
     };
 }
 
-function customBadge({ id, name }: CustomBadge): ProfileBadge {
+function customBadge({ id, name, colors }: CustomBadge): ProfileBadge {
     const iconSrc = `${RENDERED}/${remote.rendered.badges[id]}`;
     return {
         id: `requested_${id}`,
@@ -183,18 +197,125 @@ function customBadge({ id, name }: CustomBadge): ProfileBadge {
         detail: "A custom badge made with the Deadbolt badge designer.",
         infoLabel: "Deadbolt",
         rarity: BadgeRarity.RARE,
+        colors: colors?.length === 1 ? [colors[0], "#ffffff", colors[0]] : colors?.length ? [...colors, colors[0]] : undefined,
         iconSrc,
         largeIconSrc: iconSrc,
         contextMenu: "copy",
     };
 }
 
-function badgesOf(userId: string) {
-    const hidden = remote.prefs[userId]?.hidden ?? [];
-    return [
-        ...team.filter(badge => badge.users.includes(userId)).map(teamBadge),
-        ...remote.custom.filter(badge => badge.users.includes(userId) && remote.rendered.badges[badge.id]).map(customBadge),
-    ].filter(badge => !hidden.includes(badge.id));
+const hiddenOf = (userId: string) => remote.prefs[userId]?.hidden ?? [];
+
+const deadboltBadgesOf = (userId: string) => [
+    ...team.filter(badge => badge.users.includes(userId)).map(teamBadge),
+    ...remote.custom.filter(badge => badge.users.includes(userId) && remote.rendered.badges[badge.id]).map(customBadge),
+];
+
+let saving: string | undefined;
+
+const settings = definePluginSettings({
+    arrange: {
+        type: OptionType.COMPONENT,
+        render(): Equicord.UiNode {
+            const badges = myBadges();
+            const hiddenHere = settings.store.hidden ?? [];
+            if (!badges.length) return { type: "text", text: "You don't have any badges yet.", color: "muted" };
+            return {
+                type: "stack",
+                gap: 8,
+                children: [
+                    { type: "heading", title: "Your badges", description: "Hiding a Deadbolt badge hides it from everyone on Deadbolt. The order, and hiding any other badge, only change what you see." },
+                    ...badges.map((badge, index): Equicord.UiNode => {
+                        const everyone = badge.infoLabel === "Deadbolt";
+                        const off = everyone ? hiddenOf(myId()!).includes(badge.id) : hiddenHere.includes(badge.id);
+                        return {
+                            type: "row",
+                            gap: 8,
+                            align: "center",
+                            children: [
+                                { type: "image", src: badge.iconSrc!, animated: badge.iconSrc!.endsWith(".gif"), size: 28, radius: 0 },
+                                {
+                                    type: "stack",
+                                    flexGrow: 1,
+                                    children: [
+                                        { type: "text", text: badge.name ?? badge.description ?? "Badge", weight: 500, color: off ? "muted" : undefined },
+                                        { type: "text", size: 12, color: "muted", text: off ? "Hidden" : everyone ? "Showing to everyone on Deadbolt" : "Showing" },
+                                    ],
+                                },
+                                { type: "button", id: `up-${badge.id}`, label: "Move up", icon: "icons/ChevronSmallUp.svg", size: "small", variant: "secondary", disabled: !index, action: `up|${badge.id}` },
+                                { type: "button", id: `down-${badge.id}`, label: "Move down", icon: "icons/ChevronSmallDown.svg", size: "small", variant: "secondary", disabled: index === badges.length - 1, action: `down|${badge.id}` },
+                                { type: "button", id: `toggle-${badge.id}`, label: off ? "Show" : "Hide", size: "small", variant: "secondary", disabled: saving === badge.id, action: `toggle|${badge.id}` },
+                            ],
+                        };
+                    }),
+                    { type: "button", id: "reset-order", label: "Reset order", size: "small", variant: "secondary", disabled: !settings.store.order?.length, action: "reset|" },
+                ],
+            };
+        },
+        onAction(action) {
+            const [verb, id] = action.split("|");
+            const badges = myBadges();
+            if (verb === "reset") {
+                settings.store.order = [];
+            } else if (verb === "toggle") {
+                if (badges.find(badge => badge.id === id)?.infoLabel === "Deadbolt") return void toggleForEveryone(id);
+                const hidden = settings.store.hidden ?? [];
+                settings.store.hidden = hidden.includes(id) ? hidden.filter(other => other !== id) : [...hidden, id];
+            } else {
+                const order = badges.map(badge => badge.id);
+                const from = order.indexOf(id);
+                const to = from + (verb === "up" ? -1 : 1);
+                if (from < 0 || !order[to]) return;
+                [order[from], order[to]] = [order[to], order[from]];
+                settings.store.order = order;
+            }
+            arrange();
+        },
+    },
+}).withPrivateSettings<{ order?: string[]; hidden?: string[]; revision?: number; }>();
+
+const myId = () => UserStore.getCurrentUser()?.id;
+
+function myBadges() {
+    const me = myId();
+    if (!me) return [];
+    const shown = getEveryBadge(me).filter(badge => badge.iconSrc);
+    const order = settings.store.order ?? [];
+    const place = ({ id }: ProfileBadge) => order.includes(id) ? order.indexOf(id) : order.length;
+    return [...deadboltBadgesOf(me), ...shown.filter(badge => badge.infoLabel !== "Deadbolt")].sort((a, b) => place(a) - place(b));
+}
+
+function arrange() {
+    const me = myId();
+    if (!me) return;
+    arrangeBadges(me, settings.store.order ?? [], settings.store.hidden ?? []);
+    refreshMessageDecorations(me);
+}
+
+async function toggleForEveryone(id: string) {
+    const me = myId();
+    if (!me || saving) return;
+    saving = id;
+    const hidden = hiddenOf(me);
+    const showing = !hidden.includes(id);
+    try {
+        const res = await fetch(`${API}/prefs`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ userId: me, hidden: showing ? [...hidden, id] : hidden.filter(other => other !== id) }),
+        });
+        const data = await res.json<Partial<Remote> & { error?: string; }>();
+        if (!res.ok || !data.prefs) throw new Error(data.error ?? `HTTP ${res.status}`);
+        remote = { ...remote, prefs: data.prefs };
+        await DataStore.set(BADGE_CACHE_KEY, remote);
+        showToast?.(showing ? "Hidden. Nobody on Deadbolt sees that badge on you now." : "That badge is showing again.");
+    } catch (err) {
+        showToast?.(`Couldn't save that: ${(err as Error).message}`, "critical");
+    } finally {
+        saving = undefined;
+        settings.store.revision = (settings.store.revision ?? 0) + 1;
+        arrange();
+    }
 }
 
 definePlugin({
@@ -202,16 +323,21 @@ definePlugin({
     description: "Shows Deadbolt's team badges and the custom badges people made with the badge designer.",
     authors: [K3],
     required: true,
+    settings,
+    gateway: {
+        READY: arrange,
+    },
     userProfileBadges: [
         {
             id: "deadbolt_badges",
             position: BadgePosition.START,
-            getBadges: ({ userId }) => badgesOf(userId),
+            getBadges: ({ userId }) => deadboltBadgesOf(userId).filter(badge => !hiddenOf(userId).includes(badge.id)),
         },
     ],
     async start() {
         const cached = await DataStore.get<Remote>(BADGE_CACHE_KEY);
         if (cached) remote = cached;
+        arrange();
         timer = setInterval(refresh, REFRESH_MS);
         await refresh();
     },

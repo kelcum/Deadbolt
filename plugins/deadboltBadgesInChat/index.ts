@@ -31,6 +31,7 @@ const badgeImage = (badge: ProfileBadge, size: number) => ({
     animated: badge.iconSrc!.endsWith(".gif"),
     radius: 0,
     tooltip: badge.key,
+    tooltipColors: badge.colors,
 });
 
 let modal: Equicord.CustomModalHandle | undefined;

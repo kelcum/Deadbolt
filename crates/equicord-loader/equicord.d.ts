@@ -184,7 +184,7 @@ declare namespace Equicord {
         | { type: "perm_icon"; state: "allowed" | "denied"; }
         | { type: "info_icon"; id?: string; tooltip?: string; }
         /** `width` and `height` fit the image inside that box, `height` alone fills the width and crops. */
-        | { type: "image"; src: string; animated?: boolean; video?: boolean; pointer?: "drag" | "hover"; size?: number; width?: number; height?: number; radius?: number; tooltip?: string; }
+        | { type: "image"; src: string; animated?: boolean; video?: boolean; pointer?: "drag" | "hover"; size?: number; width?: number; height?: number; radius?: number; tooltip?: string; tooltipColors?: readonly string[]; }
         /** Monospace lines on a code background. */
         | { type: "code"; text: string; size?: number; language?: "json"; }
         /** Text with Discord's `<t:seconds:style>` timestamp tags shown as the client shows them. */
@@ -1125,6 +1125,7 @@ declare namespace Equicord {
         rarity?: 1 | 2 | 3 | 5;
         style?: "round";
         contextMenu?: "copy";
+        colors?: readonly string[];
         onClick?(event: BadgeMouseEvent, props: ProfileBadge & BadgeUserArgs): void;
         onContextMenu?(event: BadgeMouseEvent, props: ProfileBadge & BadgeUserArgs): void;
         shouldShow?(args: BadgeUserArgs): boolean;
@@ -1555,6 +1556,8 @@ declare const equicord: {
         removeProfileBadge(badge: Equicord.ProfileBadge): boolean;
         /** The badges a profile shows, in their order. Badges with shouldShow or getBadges are there once their plugin answered. */
         get(userId: string, guildId?: string): Equicord.ProfileBadge[];
+        every(userId: string): Equicord.ProfileBadge[];
+        arrange(userId: string, order: readonly string[], hidden: readonly string[]): void;
         list(): Equicord.ProfileBadge[];
     };
     /** Equicord's @api/MemberListDecorators: icons and text after names in member lists and the DM list. */

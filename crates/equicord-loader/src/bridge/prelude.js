@@ -89,7 +89,7 @@
         };
     };
 
-    const badgeFields = ["id", "description", "iconSrc", "link", "position", "key", "name", "detail", "infoLabel", "largeIconSrc", "obtainedAt", "rarity", "style", "contextMenu"];
+    const badgeFields = ["id", "description", "iconSrc", "link", "position", "key", "name", "detail", "infoLabel", "largeIconSrc", "obtainedAt", "rarity", "style", "contextMenu", "colors"];
     const plainBadge = badge => Object.fromEntries(badgeFields.filter(field => badge?.[field] != null).map(field => [field, badge[field]]));
     const answerBadges = payload => {
         const args = { userId: String(payload?.userId ?? ""), guildId: String(payload?.guildId ?? "") };
@@ -1657,6 +1657,12 @@
             removeProfileBadge,
             get(userId, guildId = "") {
                 return JSON.parse(host.badgeOp("get", JSON.stringify({ userId: String(userId), guildId: String(guildId) })));
+            },
+            every(userId) {
+                return JSON.parse(host.badgeOp("every", JSON.stringify({ userId: String(userId) })));
+            },
+            arrange(userId, order, hidden) {
+                host.badgeOp("arrange", JSON.stringify({ userId, order, hidden }));
             },
             list() {
                 return JSON.parse(host.badgeOp("list", "{}"));

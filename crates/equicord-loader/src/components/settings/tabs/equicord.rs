@@ -106,6 +106,10 @@ fn design_badge() {
     open(OsStr::new("https://xan.gripe/deadbolt/badge/"));
 }
 
+fn arrange_badges() {
+    open_custom_view_modal("Your Badges", MODAL_SIZE_MD, |g, _| super::plugins::modal(g, "DeadboltBadges"));
+}
+
 fn contributors() {
     open(OsStr::new("https://github.com/kelcum/Deadbolt/graphs/contributors"));
 }
@@ -478,6 +482,7 @@ fn badge_card(g: &Gpui, mine: &[badges::ProfileBadge]) -> Div {
             None,
             &[
                 ("\u{2003}\u{2002}Design a badge", artwork::PAINTBRUSH, design_badge),
+                ("Your badges", "icons/Settings.svg", arrange_badges),
                 ("Join the server\u{2002}\u{2003}", "icons/LinkExternalSmall.svg", invite),
             ],
         ),

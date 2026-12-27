@@ -38,12 +38,13 @@ macro_rules! sret_target {
 
 pub mod directory;
 pub mod full_profile;
+pub(crate) mod hover_card;
 pub mod plugin;
 pub mod recognition;
 pub mod row;
 
 use std::collections::HashMap;
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -70,7 +71,16 @@ const FIELDS: &[&str] = &[
     "rarity",
     "style",
     "contextMenu",
+    "colors",
 ];
+
+struct Layout {
+    user: String,
+    order: Vec<String>,
+    hidden: Vec<String>,
+}
+
+static LAYOUT: Mutex<Option<Layout>> = Mutex::new(None);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
@@ -348,15 +358,41 @@ fn ask(user: &str, guild: &str) {
     crate::bridge::dispatch_event("equicord:badges", json!({ "userId": user, "guildId": guild }));
 }
 
-#[cfg(feature = "dev")]
-fn has_user_plugin(user: u64) -> bool {
-    crate::plugins::all()
-        .iter()
-        .any(|plugin| plugin.userplugin && plugin.authors.iter().any(|author| author.id == user))
-}
-
 // The order of Equicord's _getBadges: donors, GlobalBadges, START badges with the last registered first, END badges.
 pub fn for_profile(user: &str, guild: &str) -> Vec<ProfileBadge> {
+    let mut badges = every_badge(user, guild);
+    if let Some(layout) = LAYOUT.lock().unwrap_or_else(|err| err.into_inner()).as_ref()
+        && layout.user == user
+    {
+        let id = |badge: &ProfileBadge| badge.text("id").unwrap_or_default().to_owned();
+        badges.retain(|badge| !layout.hidden.contains(&id(badge)));
+        badges.sort_by_key(|badge| {
+            let id = id(badge);
+            layout.order.iter().position(|other| *other == id).unwrap_or(usize::MAX)
+        });
+    }
+    badges.truncate(MOST_BADGES);
+    badges
+}
+
+pub fn arrange(payload: &Value) {
+    let ids = |field: &str| {
+        payload[field]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|id| id.as_str().map(str::to_owned))
+            .collect()
+    };
+    *LAYOUT.lock().unwrap_or_else(|err| err.into_inner()) = payload["userId"].as_str().map(|user| Layout {
+        user: user.to_owned(),
+        order: ids("order"),
+        hidden: ids("hidden"),
+    });
+    row::refresh();
+}
+
+pub fn every_badge(user: &str, guild: &str) -> Vec<ProfileBadge> {
     ask(user, guild);
     with_read(|reg| {
         let answers = reg.answers.get(&(user.to_owned(), guild.to_owned()));
@@ -401,29 +437,12 @@ pub fn for_profile(user: &str, guild: &str) -> Vec<ProfileBadge> {
                 .filter(|entry| entry.start)
                 .flat_map(|entry| shown(entry)),
         );
-        #[cfg(feature = "dev")]
-        if user.parse::<u64>().is_ok_and(has_user_plugin) {
-            badges.push(ProfileBadge {
-                source: Source::Contributor,
-                value: json!({
-                    "id": "user_plugin_contributor_badge",
-                    "description": "User Plugin Contributor",
-                    "infoLabel": "Equicord",
-                    "rarity": MYTHIC,
-                    "iconSrc": "https://cdn.discordapp.com/emojis/1419345679729295420.webp?size=128",
-                    "largeIconSrc": "https://cdn.discordapp.com/emojis/1419345679729295420.webp?size=512",
-                    "position": START,
-                    "source": "contributor",
-                }),
-            });
-        }
         badges.extend(
             others
                 .iter()
                 .filter(|entry| !entry.start)
                 .flat_map(|entry| shown(entry)),
         );
-        badges.truncate(MOST_BADGES);
         badges
     })
 }

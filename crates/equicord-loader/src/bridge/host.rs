@@ -809,6 +809,14 @@ pub(super) fn badge_op(owner: &str, op: &str, payload: &str) -> String {
             payload["userId"].as_str().unwrap_or_default(),
             payload["guildId"].as_str().unwrap_or_default(),
         ),
+        "every" => crate::plugin_api::badges::every_badge(payload["userId"].as_str().unwrap_or_default(), "")
+            .into_iter()
+            .map(|badge| badge.value)
+            .collect(),
+        "arrange" => {
+            crate::plugin_api::badges::arrange(&payload);
+            Value::Null
+        }
         "list" => crate::plugin_api::badges::list_plugin_badges(),
         _ => Value::Null,
     }
