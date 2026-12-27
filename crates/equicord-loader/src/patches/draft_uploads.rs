@@ -604,7 +604,6 @@ struct Locked<'a> {
 impl Drop for Locked<'_> {
     fn drop(&mut self) {
         if self.state.compare_exchange(1, 0, Ordering::Release, Ordering::Relaxed).is_err() {
-            // SAFETY: the located slow path of Discord's own unlock, for a lock held here that others wait for.
             unsafe {
                 let unlock: extern "C-unwind" fn(*const AtomicU8, u8) = std::mem::transmute(self.unlock);
                 unlock(self.state, 0);
@@ -632,7 +631,6 @@ fn lock(state: &AtomicU8, unlock: usize) -> Option<Locked<'_>> {
 }
 
 unsafe fn text(at: *const u8) -> Option<String> {
-    // SAFETY: the caller points at a String or an Option of one in a live upload, None with its capacity all ones.
     unsafe {
         let [capacity, bytes, len] = at.cast::<[usize; 3]>().read_unaligned();
         if capacity == NONE {
@@ -646,7 +644,6 @@ unsafe fn text(at: *const u8) -> Option<String> {
 }
 
 unsafe fn contents(layout: &Layout, item: *const u8) -> (bool, *const u8, usize) {
-    // SAFETY: the caller's live upload keeps an Arc of a PathBuf or a Vec of bytes, counts first and then its capacity.
     unsafe {
         let path = item.add(layout.source).cast::<u32>().read_unaligned() == PATH_SOURCE;
         let shared = item.add(layout.source + 8).cast::<*const u8>().read_unaligned();
@@ -656,7 +653,6 @@ unsafe fn contents(layout: &Layout, item: *const u8) -> (bool, *const u8, usize)
 }
 
 unsafe fn read(layout: &Layout, item: *const u8) -> Upload {
-    // SAFETY: the caller holds the lock over this live upload.
     unsafe {
         let (path, bytes, len) = contents(layout, item);
         Upload {
@@ -674,7 +670,6 @@ unsafe fn read(layout: &Layout, item: *const u8) -> Upload {
 }
 
 unsafe fn core(found: &Found, cx: *mut c_void) -> *const *mut u8 {
-    // SAFETY: the two calls Discord makes with a chat pane's Context to reach the state its uploads are kept in.
     unsafe {
         let session: extern "C-unwind" fn(*mut c_void) -> *mut c_void = std::mem::transmute(found.session);
         let core: extern "C-unwind" fn(*mut c_void) -> *const *mut u8 = std::mem::transmute(found.core);
@@ -689,7 +684,6 @@ unsafe fn with_uploads<R>(
     run: impl FnOnce(*mut u8, usize) -> R,
 ) -> Result<R, String> {
     let layout = &found.layout;
-    // SAFETY: the caller got the core from Discord. Its uploads are only read or moved while their lock is held.
     unsafe {
         let state = core.read();
         let _locked = lock(&*state.add(layout.mutex).cast::<AtomicU8>(), found.unlock).ok_or("The draft is busy.")?;
@@ -705,13 +699,11 @@ unsafe fn with_uploads<R>(
 }
 
 unsafe fn position(layout: &Layout, items: *const u8, len: usize, id: u64) -> Option<usize> {
-    // SAFETY: the caller's list holds this many uploads.
     (0..len).find(|at| unsafe { items.add(at * layout.stride + layout.id).cast::<u64>().read_unaligned() } == id)
 }
 
 unsafe fn reorder(items: *mut u8, stride: usize, from: usize, to: usize) {
     let mut moved = vec![0u8; stride];
-    // SAFETY: both places are inside the caller's list, whose values can be moved like Vec::remove moves them.
     unsafe {
         std::ptr::copy_nonoverlapping(items.add(from * stride), moved.as_mut_ptr(), stride);
         if from < to {
@@ -731,7 +723,6 @@ fn host_string(text: &str) -> Option<[usize; 3]> {
     if bytes.is_null() {
         return None;
     }
-    // SAFETY: the allocation holds the text and Discord drops it as a String.
     unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), bytes, text.len()) };
     Some([text.len(), bytes as usize, text.len()])
 }
@@ -739,7 +730,6 @@ fn host_string(text: &str) -> Option<[usize; 3]> {
 unsafe fn apply(found: &Found, core: *const *mut u8, channel: u64, change: &Change) -> Result<(Answer, bool), String> {
     let layout = &found.layout;
     let missing = || "That attachment is no longer in the draft.".to_owned();
-    // SAFETY: the caller is on the main thread with a core Discord returned for the open pane.
     unsafe {
         let done = match change {
             Change::List => {
@@ -861,10 +851,8 @@ pub(crate) fn run(channel: u64, op: &str, args: &Value) -> Result<Answer, String
     let (done, wait) = std::sync::mpsc::channel();
     let queued = notifications::run_on_app(move |app| {
         composer::with_pane(app, channel, |_, cx| {
-            // SAFETY: the pane is leased with its Context on the main thread, as when Discord changes its uploads.
             let answer = unsafe { apply(found, core(found, cx), channel, &change) };
             if matches!(answer, Ok((_, true))) {
-                // SAFETY: a Context starts with the App and the id of its entity.
                 Gpui::notify_entity(app, unsafe { cx.cast::<u64>().add(1).read() });
             }
             let _ = done.send(answer.map(|(answer, _)| answer));
@@ -891,7 +879,6 @@ pub(crate) unsafe fn note(channel: u64, cx: *mut c_void) {
         return;
     }
     let Some(found) = FOUND.get() else { return };
-    // SAFETY: the caller's promise.
     let images = unsafe {
         with_uploads(found, core(found, cx), channel, |items, len| {
             (0..len)
@@ -950,7 +937,6 @@ mod tests {
         const STRIDE: usize = 24;
         for (from, to, expected) in [(0, 3, [1, 2, 3, 0]), (3, 0, [3, 0, 1, 2]), (1, 2, [0, 2, 1, 3]), (2, 1, [0, 2, 1, 3])] {
             let mut items: Vec<u8> = (0..4u8).flat_map(|id| [id; STRIDE]).collect();
-            // SAFETY: both places are inside the list.
             unsafe { reorder(items.as_mut_ptr(), STRIDE, from, to) };
             assert_eq!(items, expected.into_iter().flat_map(|id| [id; STRIDE]).collect::<Vec<u8>>());
         }
@@ -990,7 +976,6 @@ mod tests {
         item[11] = 1;
         item[12] = 1;
         item[13] = shared.as_ptr() as usize;
-        // SAFETY: the item holds each field at its offset.
         let upload = unsafe { read(&layout, item.as_ptr().cast()) };
         assert_eq!((upload.id, upload.size, upload.spoiler), (7, 99, true));
         assert_eq!((upload.name.as_str(), upload.path.as_deref()), (name, Some(name)));

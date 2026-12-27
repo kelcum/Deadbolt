@@ -134,7 +134,6 @@ pub fn install(image: &Image) -> String {
             .as_bool()
             .ok_or("setVoiceChatOpen: argument 2 is not a boolean")?;
         Ok(Value::Bool(notifications::run_on_app(move |app| {
-            // SAFETY: locate checked that the setter takes the channel, the flag and the app that the task runs with.
             let set: extern "C-unwind" fn(u64, bool, *mut c_void) =
                 unsafe { std::mem::transmute(SET_CHAT_OPEN.load(Ordering::Acquire)) };
             set(channel, open, app);

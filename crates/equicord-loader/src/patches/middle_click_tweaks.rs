@@ -716,15 +716,11 @@ extern "Rust" fn dispatch_event_detour<const KEYBOARD_ONLY: bool>(
     original(window, event, cx)
 }
 
-/// # Safety
-/// `event` is a key down PlatformInput and `allocate` is zero or the host's allocator.
 #[cfg(all(windows, target_arch = "x86_64"))]
 unsafe fn rename_key(event: *mut u8, name: &str, allocate: usize) -> bool {
     if !(1..=32).contains(&name.len()) {
         return false;
     }
-    // SAFETY: the key String is at 0x08 as capacity, pointer, length and the key_char Option<String> at 0x20, whose
-    // capacity is 1 << 63 for None. A replaced string is never freed, a few bytes per press.
     unsafe {
         let key = event.add(0x08).cast::<usize>();
         if key.read_unaligned() < name.len() {

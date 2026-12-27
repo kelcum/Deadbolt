@@ -298,7 +298,6 @@ extern "C-unwind" fn add_detour(
 }
 
 unsafe fn clean_pasted(name: *mut [usize; 3], bytes: *mut [usize; 3]) {
-    // SAFETY: Phoenix moves its String and Vec<u8> in, both laid out as capacity, pointer and length.
     unsafe {
         let ([room, name_at, name_len], [capacity, at, len]) = (name.read(), bytes.read());
         let text = std::slice::from_raw_parts(name_at as *const u8, name_len);
@@ -332,10 +331,8 @@ extern "C-unwind" fn paste_detour(
     cx: *mut c_void,
 ) -> usize {
     if upload_images::active() {
-        // SAFETY: Phoenix passes both by address and reads them only after this.
         unsafe { clean_pasted(name, bytes) };
     }
-    // SAFETY: set before the entry is patched.
     let original: Pasted = unsafe { std::mem::transmute(PASTE.load(Ordering::Acquire)) };
     original(pane, name, bytes, cx)
 }
@@ -486,7 +483,6 @@ pub fn install(image: &Image) -> String {
     } {
         Ok(()) => {
             upload_images::register();
-            // SAFETY: as above.
             let pasted = found.paste.and_then(|paste| unsafe {
                 Hook::install_all(&[(paste, paste_detour as *const () as usize, &PASTE)]).map_err(|(_, err)| err.to_string())
             });
@@ -535,7 +531,6 @@ mod tests {
         let mut text = b"image.png".to_vec();
         let mut name = [text.capacity(), text.as_mut_ptr() as usize, text.len()];
         let mut bytes = [data.capacity(), data.as_mut_ptr() as usize, data.len()];
-        // SAFETY: both arrays describe the live vectors above.
         let kept = unsafe {
             clean_pasted(&mut name, &mut bytes);
             std::slice::from_raw_parts(bytes[1] as *const u8, bytes[2])
