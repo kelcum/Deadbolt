@@ -60,6 +60,7 @@ export function avatarUrlFor(userId: string, mentionObj?: Record<string, any>, g
 export function addMentionAccessory(owner: "MentionAvatars" | "RoleColorEverywhere") {
     const avatars = owner === "MentionAvatars";
     addMessageAccessory(owner, ({ message, channel, channelId }) => {
+        if (!Settings.plugins[owner]?.mentionsBelow) return null;
         const text = message.content;
         if (typeof text !== "string" || !text.includes("<@")) return null;
         if (!avatars && isPluginEnabled("MentionAvatars")) return null;

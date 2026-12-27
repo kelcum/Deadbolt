@@ -12283,6 +12283,7 @@ fn markdown_tables_align_cells_and_preserve_escaped_pipes() {
 #[test]
 fn mention_avatars_deduplicate_and_skip_hidden_users() {
     let mut rig = Rig::new();
+    settings_model::set("plugins.MentionAvatars.mentionsBelow", true);
     crate::api::state::reset();
     rig.builtin("MentionAvatars");
     let node = rig.message_accessory(
@@ -13070,6 +13071,8 @@ fn role_color_everywhere_shares_mention_colors_with_avatars() {
     let key = "plugins.RoleColorEverywhere.chatMentions";
     settings_model::set(key, true);
     settings_model::set("plugins.MentionAvatars.enabled", false);
+    settings_model::set("plugins.MentionAvatars.mentionsBelow", true);
+    settings_model::set("plugins.RoleColorEverywhere.mentionsBelow", true);
     rig.builtin(plugin);
     let message = json!({
         "guild_id":"300","content":"<@111> <@&102> <@222> <@111> `<@&103>`",
@@ -13097,6 +13100,7 @@ fn role_color_everywhere_shares_mention_colors_with_avatars() {
 #[test]
 fn mention_avatars_show_guild_profiles_and_skip_escaped_mentions() {
     let mut rig = Rig::new();
+    settings_model::set("plugins.MentionAvatars.mentionsBelow", true);
     let plugin = "MentionAvatars";
     crate::api::state::ingest(
         "GUILD_CREATE",
@@ -16533,41 +16537,43 @@ fn ghosted_rechecks_filtered_dms_without_waiting_for_another_message() {
 }
 
 #[test]
-fn favorite_anything_stars_only_the_selected_forwarded_embed() {
+fn favorite_anything_stars_media_from_the_message_hover_bar() {
+    use crate::plugin_api::extensions::visible_for_slot;
+    use crate::plugin_api::message_accessories::{POPOVER, invalidate_slot, resolve_nodes};
     let mut rig = Rig::new();
+    crate::api::state::reset();
     let plugin = "FavoriteAnything";
     rig.builtin(plugin);
     rig.pump();
-    let rest = rig.record_rest();
-    let message = json!({"message_snapshots":[{"message":{"embeds":[
-        {"image":{"url":"https://example.invalid/a.png"}},
-        {"video":{"url":"https://example.invalid/b.mp4"}},
-        {"image":{"url":"https://example.invalid/a.png"}},
-        {"thumbnail":{"url":"file:///ignore"}}
-    ]}}]});
-    let node = rig.message_accessory(plugin, 31, 32, message.clone());
-    assert_valid_ui_node(&node, plugin);
-    assert_eq!(node["children"].as_array().unwrap().len(), 2);
-    for selected in [true, false] {
-        let row = rig.message_accessory(plugin, 31, 32, message.clone());
-        rig.after(
-            "equicord:extension-action",
-            &json!({
-                "slot":"message_accessory","owner":plugin,"id":plugin,"messageId":"32","channelId":"31",
-                "action":row["children"][1]["action"]
-            })
-            .to_string(),
-        );
-        rig.pump();
-        let entries = crate::plugin_api::extensions::visible_for_slot("expression_picker");
-        let picker = entries.iter().find(|entry| entry.owner == plugin).unwrap();
-        let items = picker.meta["items"].as_array().unwrap();
-        assert_eq!(items.len(), usize::from(selected));
-        if selected {
-            assert_eq!(items[0]["id"], "https://example.invalid/b.mp4");
-        }
+    for (id, message) in [
+        (32, json!({"message_snapshots":[{"message":{"embeds":[
+            {"video":{"url":"https://example.invalid/b.mp4"}},
+            {"thumbnail":{"url":"file:///ignore"}}
+        ]}}]})),
+        (33, json!({"content":"plain"})),
+    ] {
+        let mut message = message;
+        message["id"] = json!(id.to_string());
+        message["channel_id"] = json!("31");
+        crate::api::state::ingest("MESSAGE_CREATE", &message.to_string());
     }
-    assert!(rest.lock().unwrap().is_empty());
+    assert!(visible_for_slot("message_accessory").iter().all(|entry| entry.owner != plugin));
+    let hover = |rig: &mut Rig, id| {
+        invalidate_slot(POPOVER, 31, id);
+        resolve_nodes(POPOVER, 31, id, visible_for_slot(POPOVER));
+        rig.pump();
+        resolve_nodes(POPOVER, 31, id, visible_for_slot(POPOVER))
+            .first()
+            .map(|entry| entry.meta["label"].clone())
+    };
+    assert_eq!(hover(&mut rig, 33), None);
+    for (label, saved) in [("Favorite b.mp4", 1), ("Unfavorite b.mp4", 0)] {
+        assert_eq!(hover(&mut rig, 32), Some(json!(label)));
+        rig.click("message_popover", plugin, plugin, json!({ "channelId": "31", "messageId": "32" }));
+        let picker = visible_for_slot("expression_picker");
+        let picker = picker.iter().find(|entry| entry.owner == plugin).unwrap();
+        assert_eq!(picker.meta["items"].as_array().unwrap().len(), saved);
+    }
     crate::api::state::reset();
 }
 
