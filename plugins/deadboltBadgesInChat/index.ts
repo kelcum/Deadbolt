@@ -5,6 +5,8 @@ import { DeadboltDevs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import definePlugin, { OptionType } from "@utils/types";
 
+import { closeBadge, openBadge } from "../shared/badgeDetails";
+
 const settings = definePluginSettings({
     badgeSize: {
         type: OptionType.SLIDER,
@@ -80,7 +82,7 @@ definePlugin({
             gap: 2,
             align: "center",
             children: [
-                ...shown.map(badge => badgeImage(badge, badgeSize)),
+                ...shown.map(badge => ({ type: "row" as const, gap: 0, action: `badge:${message.author.id}:${badge.id}`, children: [badgeImage(badge, badgeSize)] })),
                 ...(rest ? [{ type: "button" as const, id: `badges-more-${message.id}`, label: `+${rest}`, size: "small" as const, variant: "secondary" as const, action: `badges:${message.author.id}` }] : []),
             ],
         };
@@ -91,12 +93,17 @@ definePlugin({
             messageDecorationFactory: true,
             onClick: ({ action }: Equicord.UiClickEvent & { action?: string; }) => {
                 if (action?.startsWith("badges:")) openBadges(action.slice(7));
+                if (!action?.startsWith("badge:")) return;
+                const [, userId, id] = action.split(":");
+                const badge = badgesOf(userId).find(badge => badge.id === id);
+                if (badge) openBadge(userId, badge);
             },
         };
         equicord.ui.messageDecorations.add("DeadboltBadgesInChat", meta);
     },
 
     stop() {
+        closeBadge();
         modal?.close();
         modal = undefined;
     },
