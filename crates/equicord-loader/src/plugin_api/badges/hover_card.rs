@@ -5,6 +5,7 @@ use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
 
 const WIDTH: f32 = 280.0;
 const GAP: f32 = 8.0;
+const CLIPPED_ABOVE: f32 = 200.0;
 const BACKGROUND: [f32; 4] = [0.633, 0.08, 0.07, 1.0];
 const LINE: [f32; 4] = [0.0, 0.0, 0.72, 1.0];
 const DARKEST: f32 = 0.42;
@@ -72,7 +73,8 @@ pub(crate) fn wrap(g: &Gpui, place: &str, image: Div, size: f32, text: &str, sto
     }
     let layer = g.style(g.flex_col(g.flex(g.div())), |style| {
         style.put(style.layout.position, 1u8);
-        style.px::<1>(style.layout.inset + 16, size + GAP);
+        let below = crate::components::gpui::hover_top() < CLIPPED_ABOVE;
+        style.px::<1>(style.layout.inset + if below { 0 } else { 16 }, size + GAP);
         style.px::<1>(style.layout.inset + 24, (size - WIDTH) / 2.0);
         style.px::<1>(style.layout.size, WIDTH);
         style.put(style.layout.align_items, 4u8);
