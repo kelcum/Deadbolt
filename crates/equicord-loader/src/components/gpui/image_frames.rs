@@ -16,35 +16,18 @@ const SEEN: Duration = Duration::from_secs(1);
 const BEAT: Duration = Duration::from_millis(66);
 const AWAY: Duration = Duration::from_millis(250);
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum Pace {
-    Badge,
-    Picture,
-    Native,
-}
-
 static REQUEST: AtomicUsize = AtomicUsize::new(0);
 static FIRE: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static STARTED: Instant = Instant::now();
-    static DRAWN: Cell<[Option<Instant>; 3]> = const { Cell::new([None; 3]) };
+    static DRAWN: Cell<Option<Instant>> = const { Cell::new(None) };
     static FOCUS: Cell<Option<(Instant, bool)>> = const { Cell::new(None) };
     static WAITING: RefCell<HashMap<(u32, u32), Instant>> = RefCell::new(HashMap::new());
 }
 
-pub(super) fn drawn(pace: Pace) {
-    let mut drawn = DRAWN.get();
-    drawn[pace as usize] = Some(Instant::now());
-    DRAWN.set(drawn);
-}
-
-pub(super) fn pace(asset: &str) -> Pace {
-    if asset.contains("/kelcum/Deadbolt/phoenix-badges/") {
-        Pace::Badge
-    } else {
-        Pace::Picture
-    }
+pub(super) fn drawn() {
+    DRAWN.set(Some(Instant::now()));
 }
 
 fn beat(now: Instant) -> Duration {
@@ -63,16 +46,11 @@ pub(crate) fn name_beat() -> Duration {
     beat(Instant::now())
 }
 
-fn step(drawn: [Option<Instant>; 3], now: Instant, beat: Duration) -> Duration {
-    let seen = |pace: Pace| drawn[pace as usize].is_some_and(|at| now.saturating_duration_since(at) < SEEN);
-    let away = beat == AWAY;
-    let still = Duration::from_millis(if away { 100 } else { 33 });
-    if seen(Pace::Native) {
-        if away { still } else { Duration::from_millis(20) }
-    } else if seen(Pace::Badge) && !seen(Pace::Picture) {
+fn step(drawn: Option<Instant>, now: Instant, beat: Duration) -> Duration {
+    if drawn.is_some_and(|at| now.saturating_duration_since(at) < SEEN) {
         beat
     } else {
-        still
+        beat / 2
     }
 }
 
@@ -207,15 +185,12 @@ mod tests {
     fn moving_images_wait_for_their_next_picture() {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
-        let badge = [Some(at(0)), None, None];
         let ms = Duration::from_millis;
-        assert_eq!(step([None; 3], at(5), BEAT), ms(33));
-        assert_eq!(step(badge, at(5), BEAT), BEAT);
-        assert_eq!(step(badge, at(5), AWAY), AWAY);
-        assert_eq!(step(badge, at(1500), BEAT), ms(33));
-        assert_eq!(step([Some(at(0)), Some(at(0)), None], at(5), BEAT), ms(33));
-        assert_eq!(step([Some(at(0)); 3], at(5), BEAT), ms(20));
-        assert_eq!(step([Some(at(0)); 3], at(5), AWAY), ms(100));
+        assert_eq!(step(None, at(5), BEAT), ms(33));
+        assert_eq!(step(None, at(5), AWAY), ms(125));
+        assert_eq!(step(Some(at(0)), at(5), BEAT), BEAT);
+        assert_eq!(step(Some(at(0)), at(5), AWAY), AWAY);
+        assert_eq!(step(Some(at(0)), at(1500), BEAT), ms(33));
         let sixty = Duration::from_millis(60);
         assert!(!due(start, at(61), at(119), sixty));
         assert!(due(start, at(61), at(120), sixty));
@@ -227,11 +202,6 @@ mod tests {
             }
         });
         assert_eq!(redraws.0, 16);
-        assert_eq!(
-            pace("https://raw.githubusercontent.com/kelcum/Deadbolt/phoenix-badges/owner.gif"),
-            Pace::Badge
-        );
-        assert_eq!(pace("https://example.com/badge.gif"), Pace::Picture);
     }
 
     #[test]

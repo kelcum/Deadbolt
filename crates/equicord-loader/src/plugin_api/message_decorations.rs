@@ -1437,6 +1437,8 @@ fn render_header_decorations(g: &Gpui, decorations: &HeaderDecorations) -> Div {
     let wrapper = g.style(g.flex(g.div()), |style| {
         style.px::<2>(style.layout.gap, 4.0);
         style.px::<1>(style.layout.padding + 24, 4.0);
+        style.px::<1>(style.layout.padding + 8, 4.0);
+        style.px::<1>(style.layout.min_size + 8, 20.0);
         style.put(style.layout.align_items, 4u8);
     });
     decorations_in(g, wrapper, &decorations.entries, (row_slot, decorations.row), &next)

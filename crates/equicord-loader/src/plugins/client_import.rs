@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
 
 use serde_json::{Value, json};
@@ -11,6 +12,15 @@ use crate::api::styles;
 use crate::home;
 
 const LIMIT: u64 = 8 << 20;
+
+const INTERNAL: [&str; 3] = ["ConcatenatedComponentExtractor", "ConcatenatedModules", "FixDiscordCss"];
+
+const RENAMED: [(&str, &str); 4] = [
+    ("BetterChatExports", "ChatExport"),
+    ("Game mute presets", "GameMuteServers"),
+    ("MockText", "MoreCommands"),
+    ("Translate+", "TranslatePlus"),
+];
 
 struct Candidate {
     id: &'static str,
@@ -36,7 +46,7 @@ fn candidates() -> Vec<Candidate> {
     let flatpak = user.join(".var/app");
     let own = home();
     [
-        ("deadbolt", "Deadbolt (desktop)", data.join("Deadbolt")),
+        ("deadbolt", "Normal Deadbolt", data.join("Deadbolt")),
         ("equicord", "Equicord", data.join("Equicord")),
         ("vencord", "Vencord", data.join("Vencord")),
         ("equibop", "Equibop", data.join("equibop")),
@@ -108,6 +118,46 @@ fn enabled(config: &Value) -> bool {
     config["enabled"] == true
 }
 
+pub(crate) fn has_deadbolt() -> bool {
+    static FOUND: OnceLock<bool> = OnceLock::new();
+    *FOUND.get_or_init(|| {
+        candidates()
+            .iter()
+            .any(|source| source.id == "deadbolt" && source.dir.join("settings/settings.json").is_file())
+    })
+}
+
+fn letters(name: &str) -> String {
+    name.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|letter| letter.to_ascii_lowercase())
+        .collect()
+}
+
+// Some plugins have another name here than in the other client.
+fn rename(settings: &mut Value, known: &BTreeSet<&str>) {
+    let Some(plugins) = settings["plugins"].as_object_mut() else {
+        return;
+    };
+    let unknown: Vec<String> = plugins
+        .keys()
+        .filter(|name| !known.contains(name.as_str()))
+        .cloned()
+        .collect();
+    for old in unknown {
+        let renamed = RENAMED.iter().find(|(from, _)| *from == old).map(|(_, to)| *to);
+        let new = renamed.or_else(|| known.iter().copied().find(|name| letters(name) == letters(&old)));
+        let Some(new) = new.filter(|name| known.contains(name)) else {
+            continue;
+        };
+        if plugins.get(new).is_some_and(enabled) {
+            plugins.remove(&old);
+        } else if let Some(config) = plugins.remove(&old).filter(|config| enabled(config) || renamed.is_none()) {
+            plugins.insert(new.to_owned(), config);
+        }
+    }
+}
+
 pub(super) fn sources(_: &Value) -> Result<Value, String> {
     let mut found: Vec<(u64, Value)> = Vec::new();
     for source in candidates() {
@@ -146,7 +196,7 @@ pub(super) fn sources(_: &Value) -> Result<Value, String> {
             }),
         ));
     }
-    found.sort_by_key(|(last_used, _)| std::cmp::Reverse(*last_used));
+    found.sort_by_key(|(last_used, source)| (source["id"] != "deadbolt", std::cmp::Reverse(*last_used)));
     Ok(found.into_iter().map(|(_, source)| source).collect())
 }
 
@@ -179,11 +229,12 @@ pub(super) fn run(args: &Value) -> Result<Value, String> {
     if settings.is_none() && !source.themes_only && source.dir.join("settings/settings.json").exists() {
         return Err(broken());
     }
-    let settings = settings.unwrap_or_default();
+    let mut settings = settings.unwrap_or_default();
 
     let (mut count, mut on, mut missing) = (0, 0, Vec::new());
     if options["plugins"] == true {
         let known: BTreeSet<&str> = crate::plugins::all().iter().map(|plugin| plugin.name).collect();
+        rename(&mut settings, &known);
         let mut keys = Vec::new();
         for (name, config) in settings["plugins"].as_object().into_iter().flatten() {
             let Some(config) = config.as_object() else {
@@ -191,7 +242,7 @@ pub(super) fn run(args: &Value) -> Result<Value, String> {
             };
             let is_on = config.get("enabled") == Some(&Value::Bool(true));
             if !known.contains(name.as_str()) {
-                if is_on {
+                if is_on && !name.ends_with("API") && !INTERNAL.contains(&name.as_str()) {
                     missing.push(name.clone());
                 }
                 continue;
@@ -265,4 +316,30 @@ pub(super) fn run(args: &Value) -> Result<Value, String> {
         "quickCss": quick_css,
         "backup": backup,
     }))
+}
+
+#[test]
+fn plugins_with_another_name_here_keep_their_settings() {
+    let known = BTreeSet::from(["ActivityHeatmap", "ChatExport", "GameMuteServers", "LinkGuard", "Same"]);
+    let mut settings = json!({ "plugins": {
+        "Activity heatmap": { "enabled": true, "days": 7 },
+        "BetterChatExports": { "enabled": false, "days": 1 },
+        "ChatExport": { "enabled": false, "days": 2 },
+        "Game mute presets": { "enabled": true },
+        "Link guard": { "enabled": false },
+        "Gone": { "enabled": true },
+        "Same": { "enabled": true },
+    } });
+    rename(&mut settings, &known);
+    assert_eq!(
+        settings["plugins"],
+        json!({
+            "ActivityHeatmap": { "enabled": true, "days": 7 },
+            "ChatExport": { "enabled": false, "days": 2 },
+            "GameMuteServers": { "enabled": true },
+            "LinkGuard": { "enabled": false },
+            "Gone": { "enabled": true },
+            "Same": { "enabled": true },
+        })
+    );
 }
