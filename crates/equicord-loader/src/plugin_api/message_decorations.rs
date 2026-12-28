@@ -38,7 +38,7 @@ mod native_accessories;
 #[path = "message_header.rs"]
 mod header;
 
-pub(crate) use native_accessories::runtime::append_icon;
+pub(crate) use native_accessories::runtime::{append_chat_buttons, append_icon, empty_box};
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) use native_accessories::runtime::{gif_folder_node, prepend_gif_collections};
 #[cfg(any(

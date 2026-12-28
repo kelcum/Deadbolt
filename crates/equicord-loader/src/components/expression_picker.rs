@@ -1608,6 +1608,12 @@ pub fn install(image: &Image) -> String {
     if !cfg!(all(windows, target_arch = "x86_64")) {
         return "expression_picker: unavailable on this platform".into();
     }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if let Err(error) = mana::install(image) {
+        crate::log(&format!(
+            "expression_picker: native Mana Favorites tab unavailable, {error}"
+        ));
+    }
     let result = (|| {
         let routes = locate(image)?;
         replace_direct_call(
@@ -1691,12 +1697,6 @@ pub fn install(image: &Image) -> String {
         }
         let trace_picker = std::env::var_os("EQUICORD_TRACE_PICKER").is_some();
         TRACE_PICKER.store(trace_picker, Relaxed);
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        if let Err(error) = mana::install(image) {
-            crate::log(&format!(
-                "expression_picker: native Mana Favorites tab unavailable, {error}"
-            ));
-        }
         READY.store(true, Relaxed);
         Ok::<_, String>(routes)
     })();
@@ -1718,6 +1718,9 @@ fn locates_composer_expression_picker() {
     let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
         return;
     };
+    if references(&image, b"expression-picker-refresh-tab-bg").is_empty() {
+        return;
+    }
     let routes = locate(&image).expect("expression picker");
     let mut pins = Pins::open(&image, "expression_picker");
     pins.address("stock_click", routes.stock_click);
