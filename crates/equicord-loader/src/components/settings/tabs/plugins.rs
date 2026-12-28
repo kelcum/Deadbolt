@@ -2583,6 +2583,14 @@ fn setting_row(
     g.child(content, controls)
 }
 
+pub(super) fn component(g: &Gpui, name: &'static str, key: &'static str) -> Div {
+    *MODAL_PLUGIN.lock().unwrap_or_else(|err| err.into_inner()) = Some(name);
+    match bridge::render_ui(name, key) {
+        Some(tree) => render_ui_node(g, name, key, &tree, 0, None),
+        None => g.div(),
+    }
+}
+
 // The body of Phoenix's modal for a plugin, laid out like Equicord's PluginModal.
 pub(crate) fn modal(g: &Gpui, name: &str) -> Div {
     let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else {
