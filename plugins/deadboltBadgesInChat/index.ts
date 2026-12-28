@@ -24,7 +24,7 @@ const badgesOf = (userId: string) => getProfileBadges(userId).filter(badge => ba
 
 const badgeName = (badge: ProfileBadge) => badge.name ?? badge.description ?? "Badge";
 
-const badgeImage = (badge: ProfileBadge, size: number, userId?: string) => ({
+const badgeImage = (badge: ProfileBadge, size: number) => ({
     type: "image" as const,
     src: badge.iconSrc!,
     size,
@@ -32,7 +32,6 @@ const badgeImage = (badge: ProfileBadge, size: number, userId?: string) => ({
     radius: 0,
     tooltip: badge.key,
     tooltipColors: badge.colors,
-    contributor: badge.id === "deadbolt_contributor_badge" || badge.id === "deadbolt_plugin_creator_badge" ? userId : undefined,
 });
 
 let modal: Equicord.CustomModalHandle | undefined;
@@ -81,7 +80,7 @@ definePlugin({
             gap: 2,
             align: "center",
             children: [
-                ...shown.map(badge => badgeImage(badge, badgeSize, message.author.id)),
+                ...shown.map(badge => badgeImage(badge, badgeSize)),
                 ...(rest ? [{ type: "button" as const, id: `badges-more-${message.id}`, label: `+${rest}`, size: "small" as const, variant: "secondary" as const, action: `badges:${message.author.id}` }] : []),
             ],
         };

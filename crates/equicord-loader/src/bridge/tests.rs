@@ -27052,23 +27052,6 @@ fn deadbolt_team_badges_come_before_custom_badges_and_hidden_ones_stay_hidden() 
         icons[0]["tooltipColors"],
         json!(["#e9eef4", "#a7b1bd", "#ffffff", "#c3ccd6"])
     );
-    assert!(icons.iter().all(|node| node["contributor"].is_null()));
-
-    let zot = "1531412914005606513";
-    rig.after("equicord:badges", &json!({ "userId": zot, "guildId": "" }).to_string());
-    rig.pump();
-    let message = json!({ "id": "62", "channel_id": "23", "author": { "id": zot } });
-    crate::api::state::ingest("MESSAGE_CREATE", &message.to_string());
-    let render = || message_accessories::resolve_nodes(slot, 23, 62, extensions::visible_for_slot(slot));
-    render();
-    rig.pump();
-    let entries = render();
-    let icons = entries[0].meta["node"]["children"].as_array().unwrap();
-    assert_eq!(icons.len(), 2);
-    assert!(icons.iter().all(|node| node["contributor"] == zot), "{icons:?}");
-    rig.builtin("ServerCounter");
-    let zot: u64 = zot.parse().unwrap();
-    assert!(crate::plugins::all().iter().any(|plugin| plugin.authors.iter().any(|author| author.id == zot)));
 
     crate::api::state::ingest("READY", &json!({ "user": { "id": user, "username": "k3" } }).to_string());
     let order = || -> Vec<String> {
