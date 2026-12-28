@@ -78,9 +78,11 @@ async function openDoctor() {
             {
                 type: "row",
                 gap: 8,
+                wrap: true,
                 children: [
-                    { type: "button", id: "doctor-export", label: "Export backup", action: "export", variant: "secondary" },
-                    { type: "button", id: "doctor-import", label: "Restore from backup", action: "import", variant: "secondary" },
+                    { type: "button", id: "doctor-backup", label: "Back up now", action: "backup", variant: "secondary" },
+                    { type: "button", id: "doctor-export", label: "Export", action: "export", variant: "secondary" },
+                    { type: "button", id: "doctor-import", label: "Restore from file", action: "import", variant: "secondary" },
                 ],
             },
             {
@@ -104,7 +106,6 @@ async function openDoctor() {
         size: "md",
         body: body(),
         footer: [
-            { label: "Back up now", action: "backup", variant: "secondary" },
             { label: "Copy report", action: "copy", variant: "secondary" },
             { label: "Restart Discord", action: "restart", variant: "secondary" },
             { label: "Close", action: "close", variant: "primary" },
