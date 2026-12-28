@@ -13,9 +13,23 @@ Discord's updater quietly wipes client mods. Deadbolt notices, puts itself back,
 
 Built on [Equicord](https://github.com/Equicord/Equicord) (itself a fork of [Vencord](https://github.com/Vendicated/Vencord)), with extra quality-of-life plugins on top.
 
-**[Website](https://xan.gripe/deadbolt/) · [Install](#installing) · [Plugins](#plugins) · [Badges](#badges) · [Contributors](#contributors) · [Discord](https://discord.gg/x4n)**
+**[Website](https://xan.gripe/deadbolt/) · [Two versions](#two-versions) · [Install](#installing) · [Plugins](#plugins) · [Badges](#badges) · [Contributors](#contributors) · [Discord](https://discord.gg/x4n)**
 
 </div>
+
+## Two versions
+
+Discord has two desktop apps right now, and there's a Deadbolt for each.
+
+| | Deadbolt | Deadbolt for Phoenix |
+| --- | --- | --- |
+| **For** | Normal Discord | Discord Phoenix, the new native desktop app |
+| **State** | Stable | Early version, expect a few rough edges |
+| **Runs on** | Windows, macOS, Linux | Windows |
+| **Install** | [Download DeadboltSetup.exe](https://github.com/kelcum/Deadbolt/releases/latest/download/DeadboltSetup.exe) or see [Installing](#installing) | [Phoenix release](https://github.com/kelcum/Deadbolt/releases/tag/phoenix-latest) and [these steps](#discord-phoenix) |
+| **Code** | You're looking at it | [`phoenix` branch](https://github.com/kelcum/Deadbolt/tree/phoenix) |
+
+**Not sure which one you have?** Paste `%LOCALAPPDATA%\Discord` into File Explorer. If the newest folder starts with `phoenix-2`, you're on Phoenix. If there are only `app-1` folders, you're on normal Discord.
 
 ## Highlights
 
@@ -27,7 +41,7 @@ What sets this fork apart from vanilla Equicord:
 - **Crash safe mode** — if Discord fails to start twice in a row, Deadbolt starts with only its core plugins, tells you which plugin it suspects, and lets you go back to normal in one click.
 - **Breakage alerts, opt-in** — turn on Breakage alerts in DeadboltDoctor and, when a Discord update breaks plugins, Deadbolt reports which ones so a fix can start right away. Only plugin names and Discord's build number are sent, and your own plugins are never included. Off by default.
 - **A boot splash that's actually Deadbolt's** — replaces Discord's own connecting screen with an animated chrome crest and Deadbolt-branded quotes, instead of just retexting Discord's default one.
-- **Animated profile badges** — a continuously rotating chrome shine on the Creator badge, a chrome wrench and violet nut for Contributors and a chrome puzzle piece for Plugin Creators, each with a rich hover card instead of a plain tooltip. See [Badges](#badges).
+- **Animated profile badges** — a continuously rotating chrome shine on the Creator badge, a cracked diamond for Contributors and a gear for Plugin Creators, each with a rich hover card instead of a plain tooltip. See [Badges](#badges).
 - **Design your own badge** — the badge designer in Deadbolt's settings (or [on the web](https://xan.gripe/deadbolt/badge/)) has a live preview, takes images and animated GIFs up to 5 MB, and can design a matching pair of badges in one request. Approved badges show up for everyone within about five minutes, no update needed.
 - **`/addplugin` and `/myplugins`** — add, edit, switch, share and remove your own plugins from inside Discord itself. Deadbolt saves the code, rebuilds, and offers to reload. No editor, no terminal. See [Adding your own plugins](#adding-your-own-plugins).
 - **QuickFind** — press Ctrl+Shift+F in any chat, DMs included, to search every message Discord has loaded there instantly and offline, step through matches with Enter, and load older history when you need it.
@@ -320,6 +334,20 @@ curl -fsSL https://xan.gripe/deadbolt/install-linux.sh | bash
 
 Works the same way across every distro — the script just checks Git/Node.js 22+/pnpm are present and tells you the right command for your distro if one's missing (it never runs a package manager for you). Per-distro prerequisite commands, manual install, update/uninstall/repair: **[LINUX.md](LINUX.md)**.
 
+### Discord Phoenix
+
+Windows only for now. `DeadboltSetup.exe` is for normal Discord and doesn't work on Phoenix.
+
+1. Quit Discord completely, including the tray icon.
+2. Download `equicord.dll` and `equicord-inject.exe` from the [Phoenix release](https://github.com/kelcum/Deadbolt/releases/tag/phoenix-latest) into the same folder.
+3. Open PowerShell in that folder and run:
+
+```powershell
+.\equicord-inject.exe --install
+```
+
+`.\equicord-inject.exe --uninstall` puts Discord back. New builds show up in Discord under **Settings → Updater**. The files aren't signed, so Windows can warn about them. If Windows Defender blocks one, leave it blocked and tell us on [Discord](https://discord.gg/x4n).
+
 > [!IMPORTANT]
 > Make sure you aren't using an admin/root terminal for any of the above. It **will** mess up your Discord/Deadbolt instance and you **will** most likely have to reinstall.
 
@@ -469,8 +497,8 @@ That adds **Deadbolt Auto-Update** (every 5 hours) and **Deadbolt Guard** (at lo
 | | |
 | --- | --- |
 | **Deadbolt Creator** | A liquid chrome crest with a highlight that keeps sweeping around it. |
-| **Deadbolt Contributor** | A chrome wrench and violet nut for people who build Deadbolt. Click it on a profile to see what they made. |
-| **Plugin Creator** | A chrome puzzle piece for anyone with a plugin in Deadbolt. |
+| **Deadbolt Contributor** | A cracked diamond for people who build Deadbolt. Click it on a profile to see what they made. |
+| **Plugin Creator** | A gear for anyone with a plugin in Deadbolt. |
 | **Your own** | Design one in Deadbolt's settings or [on the web](https://xan.gripe/deadbolt/badge/). Images and GIFs up to 5 MB, and approved badges show up for everyone within minutes. Share yours with friends using `/sharebadge` and see who has them with `/mybadges`. |
 
 ## Contributors
