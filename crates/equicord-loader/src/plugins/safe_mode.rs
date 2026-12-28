@@ -200,6 +200,44 @@ fn announce() -> Option<u64> {
     )
 }
 
+const NO_SETTINGS_TITLE: &str = "Deadbolt needs an update";
+const NO_SETTINGS: &str = "Discord changed something, so Deadbolt can't show its settings page right now. Your plugins and settings are still there. The page comes back with the next Deadbolt update.";
+
+pub fn announce_no_settings() {
+    #[cfg(windows)]
+    std::thread::spawn(|| {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MessageBoxW(owner: *mut std::ffi::c_void, text: *const u16, title: *const u16, style: u32) -> i32;
+        }
+        const MB_ICONINFORMATION: u32 = 0x40;
+        const MB_SETFOREGROUND: u32 = 0x1_0000;
+        std::thread::sleep(ANNOUNCED);
+        let [text, title] =
+            [NO_SETTINGS, NO_SETTINGS_TITLE].map(|text| format!("{text}\0").encode_utf16().collect::<Vec<_>>());
+        // SAFETY: both texts are null-terminated and outlive the call, which returns once the box is closed.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_ICONINFORMATION | MB_SETFOREGROUND,
+            )
+        };
+    });
+    #[cfg(not(windows))]
+    std::thread::spawn(|| {
+        once_app_answers(ANNOUNCED, || {
+            notifications::show_rich(&json!({
+                "title": NO_SETTINGS_TITLE,
+                "body": NO_SETTINGS,
+                "color": "var(--status-danger)",
+                "permanent": true,
+            }));
+        })
+    });
+}
+
 fn enter() -> Result<(), String> {
     change(|state| {
         state["active"] = json!(true);

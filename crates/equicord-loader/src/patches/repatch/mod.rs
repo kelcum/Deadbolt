@@ -27,6 +27,7 @@ use pe::patch;
 
 const POLL: Duration = Duration::from_secs(1);
 const RETRY: Duration = Duration::from_secs(5);
+const WARN_AFTER: u32 = 12;
 const RECORD_MAX: u64 = 4 << 10;
 
 pub enum Patched {
@@ -48,6 +49,7 @@ pub fn start(lib: Result<PathBuf, &'static str>) -> String {
     std::thread::spawn(move || {
         let mut seen = None;
         let mut failed = None;
+        let mut tries = 0;
         loop {
             let stamp = stamp(&record, &lib);
             if stamp.is_some() && stamp != seen {
@@ -62,6 +64,16 @@ pub fn start(lib: Result<PathBuf, &'static str>) -> String {
                         if failed != stamp {
                             log(&format!("repatch: {err}, trying again every 5 seconds"));
                             failed = stamp;
+                            tries = 0;
+                        }
+                        tries += 1;
+                        if tries == WARN_AFTER {
+                            crate::plugin_api::notifications::show_rich(&serde_json::json!({
+                                "title": "Deadbolt can't join the next Discord update",
+                                "body": "Discord would start without Deadbolt after a restart. Run the Deadbolt installer again if that happens, your plugins and settings stay saved.",
+                                "color": "var(--status-danger)",
+                                "permanent": true,
+                            }));
                         }
                         std::thread::sleep(RETRY);
                         continue;

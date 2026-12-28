@@ -428,7 +428,11 @@ fn on_attach() {
                     components::settings::tabs::updater::start();
                     components::settings::tabs::cloud::start();
                 }
-                Some(Err(err)) => log(&format!("settings: {err}")),
+                Some(Err(err)) => {
+                    log(&format!("settings: {err}"));
+                    plugins::safe_mode::announce_no_settings();
+                    components::settings::tabs::updater::start();
+                }
                 None => {}
             });
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -644,6 +648,14 @@ static EXIT_INTERPOSE: [unsafe extern "C" fn(std::ffi::c_int) -> !; 2] = {
 
 const CRASH_REPORTER_IDLE: &str = "this process is Phoenix's crash reporter, the loader stays idle";
 
+#[cfg(windows)]
+const RELAUNCH_HELPER_IDLE: &str = "this process only starts Discord again, the loader stays idle";
+
+#[cfg(windows)]
+fn is_relaunch_helper(mut args: impl Iterator<Item = std::ffi::OsString>) -> bool {
+    args.nth(1).is_some_and(|flag| flag == "--phoenix-relaunch")
+}
+
 fn is_crash_reporter() -> bool {
     std::env::var_os("DISCORD_DESKTOP_CRASH_REPORTER").is_some()
 }
@@ -658,6 +670,8 @@ pub extern "system" fn DllMain(_module: *mut std::ffi::c_void, reason: u32, _res
     } else if reason == DLL_PROCESS_ATTACH {
         if is_crash_reporter() {
             std::thread::spawn(|| log(CRASH_REPORTER_IDLE));
+        } else if is_relaunch_helper(std::env::args_os()) {
+            std::thread::spawn(|| log(RELAUNCH_HELPER_IDLE));
         } else if first_loader_in_this_process() {
             components::settings::tabs::startup_timings::enable_capture();
             patches::relaunch::wait_for_previous();
@@ -689,6 +703,15 @@ fn first_loader_in_this_process() -> bool {
 
 #[cfg(all(test, windows))]
 mod tests {
+    #[test]
+    fn stays_out_of_the_helper_that_restarts_discord() {
+        let helper = |args: &[&str]| super::is_relaunch_helper(args.iter().map(std::ffi::OsString::from));
+        assert!(helper(&["Discord.exe", "--phoenix-relaunch", "12612", "6608"]));
+        assert!(!helper(&["Discord.exe"]));
+        assert!(!helper(&["Discord.exe", "--start-minimized", "--phoenix-relaunch"]));
+        assert!(!helper(&["Discord.exe", "--phoenix-relaunch-other"]));
+    }
+
     #[test]
     fn only_the_first_loader_in_a_process_attaches() {
         assert!(super::first_loader_in_this_process());
