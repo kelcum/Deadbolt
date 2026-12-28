@@ -21,7 +21,7 @@ const CORE: [&str; 6] = [
 ];
 const FAILED_STARTS: u64 = 2;
 const SETTLED: Duration = Duration::from_secs(35);
-const SLOWEST: u32 = 60;
+const ANNOUNCED: Duration = Duration::from_secs(3);
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static STATE: Mutex<()> = Mutex::new(());
@@ -100,10 +100,23 @@ fn first_running() -> bool {
     lock.try_lock().is_ok() && RUNNING.set(lock).is_ok()
 }
 
-fn begin(count: bool) {
+fn failed_starts(discord: &[u8]) -> Option<u64> {
+    let state: Value = serde_json::from_slice(discord).ok()?;
+    match state["stable"].as_bool()? {
+        true => Some(0),
+        false => state["attempts"].as_u64(),
+    }
+}
+
+fn discord_state() -> Option<Vec<u8>> {
+    let exe = std::env::current_exe().ok()?;
+    fs::read(exe.parent()?.parent()?.join("phoenix/boot-state")).ok()
+}
+
+fn begin(count: bool, discord: Option<u64>) {
     let changed = change(|state| {
-        let failed = state["failedStarts"].as_u64().unwrap_or(0);
-        if state["active"] != true && failed >= FAILED_STARTS {
+        let failed = discord.unwrap_or_else(|| state["failedStarts"].as_u64().unwrap_or(0));
+        if count && state["active"] != true && failed >= FAILED_STARTS {
             state["suspect"] = json!(suspect(state));
             state["active"] = json!(true);
         }
@@ -122,36 +135,29 @@ fn begin(count: bool) {
 }
 
 pub fn boot() {
-    begin(first_running());
-    std::thread::spawn(|| {
-        std::thread::sleep(SETTLED);
-        for _ in 0..SLOWEST {
-            if discord_settled() {
-                break;
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        }
-        loop {
-            match notifications::on_app(|_| {
-                std::thread::spawn(settled);
-            }) {
-                Ok(()) => return notifications::wake(),
-                Err(AppRefusal::NotHooked) => return settled(),
-                Err(AppRefusal::Full) => std::thread::sleep(Duration::from_secs(1)),
-            }
-        }
-    });
+    begin(first_running(), discord_state().and_then(|state| failed_starts(&state)));
+    if active() {
+        std::thread::spawn(|| {
+            once_app_answers(ANNOUNCED, || {
+                log("safe mode: only the core plugins are running");
+                announce();
+            })
+        });
+    }
+    std::thread::spawn(|| once_app_answers(SETTLED, started_well));
 }
 
-fn stable(state: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(state).map_or(true, |state| state["stable"] != false)
-}
-
-fn discord_settled() -> bool {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| fs::read(exe.parent()?.parent()?.join("phoenix/boot-state")).ok())
-        .is_none_or(|state| stable(&state))
+fn once_app_answers(wait: Duration, then: fn()) {
+    static ANSWERED: AtomicBool = AtomicBool::new(false);
+    std::thread::sleep(wait);
+    while !ANSWERED.load(Ordering::Relaxed) {
+        match notifications::on_app(|_| ANSWERED.store(true, Ordering::Relaxed)) {
+            Err(AppRefusal::NotHooked) => break,
+            _ => notifications::wake(),
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    then();
 }
 
 fn started_well() {
@@ -164,18 +170,6 @@ fn started_well() {
     }) {
         log(&err);
     }
-}
-
-fn settled() {
-    started_well();
-    if !active() {
-        return;
-    }
-    log("safe mode: only the core plugins are running");
-    while !card::focused() {
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    announce();
 }
 
 fn announce() -> Option<u64> {
@@ -296,16 +290,16 @@ pub(crate) mod tests {
     fn two_failed_starts_hold_the_plugins_and_a_good_one_resets_the_count() {
         let _home = Home::new("safe-mode-count");
         settings_model::put(FLAG, json!(true));
-        begin(true);
+        begin(true, None);
         started_well();
         assert_eq!(read()["failedStarts"], 0);
         settings_model::put("plugins.SafeTestNew.enabled", json!(true));
         let before = disk();
-        begin(true);
-        begin(false);
-        begin(true);
+        begin(true, None);
+        begin(false, None);
+        begin(true, None);
         assert!(!active());
-        begin(true);
+        begin(true, None);
         let _active = Active;
         assert!(active());
         assert_eq!(read()["suspect"], "SafeTestNew");
@@ -323,19 +317,30 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_start_is_good_once_discord_calls_it_stable() {
-        assert!(!stable(br#"{"schema":1,"attempts":1,"stable":false}"#));
-        assert!(stable(br#"{"schema":1,"attempts":0,"stable":true}"#));
-        assert!(stable(b""));
+    fn discords_own_count_decides_when_it_has_one() {
+        let failed = |state: &str| failed_starts(state.as_bytes());
+        assert_eq!(failed(r#"{"attempts":2,"stable":false}"#), Some(2));
+        assert_eq!(failed(r#"{"attempts":2,"stable":true}"#), Some(0));
+        assert_eq!(failed(r#"{"attempts":0,"stable":false,"fell_back_after":3}"#), Some(0));
+        assert_eq!(failed(""), None);
+        let _home = Home::new("safe-mode-discord");
+        begin(true, None);
+        begin(true, None);
+        begin(true, Some(1));
+        begin(false, Some(2));
+        assert!(!active());
+        begin(true, Some(2));
+        let _active = Active;
+        assert!(active());
     }
 
     #[test]
     fn a_restart_from_deadbolt_is_no_failed_start() {
         let _home = Home::new("safe-mode-restart");
-        begin(true);
-        begin(true);
+        begin(true, None);
+        begin(true, None);
         restarting();
-        begin(true);
+        begin(true, None);
         assert!(!active());
         assert_eq!(read()["failedStarts"], 1);
     }
@@ -389,7 +394,7 @@ pub(crate) mod tests {
     fn a_manual_start_does_not_blame_a_failed_start() {
         let _home = Home::new("safe-mode-manual");
         enter().unwrap();
-        begin(true);
+        begin(true, None);
         let _active = Active;
         assert!(active());
         assert_eq!(read()["manual"], true);
