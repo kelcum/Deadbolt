@@ -1773,7 +1773,14 @@ pub(crate) fn render_extension_node_at(
                     .filter_map(|color| crate::components::plugin_modal::hex_to_hsla(color.as_str()?))
                     .collect();
                 if slot == "message_decoration" && !colors.is_empty() {
-                    return crate::plugin_api::badges::hover_card::wrap(g, place, image, size, tooltip, &colors);
+                    let badge = crate::plugin_api::badges::hover_card::wrap(g, place, image, size, tooltip, &colors);
+                    return match node["contributor"].as_str().and_then(|user| user.parse().ok()) {
+                        Some(user) => {
+                            let badge = g.style(badge, |style| style.put(style.layout.mouse_cursor, 5u8));
+                            g.attach_left_click_ids(badge, [user, 0], crate::plugin_api::badges::row::open_contributor)
+                        }
+                        None => badge,
+                    };
                 }
                 g.slot_glyph_button_owned(place, "", tooltip, image, size, 0.0, None, |_| {})
             } else {
