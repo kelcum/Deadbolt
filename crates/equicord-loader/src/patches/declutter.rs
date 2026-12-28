@@ -270,6 +270,7 @@ fn frame_check(image: &Image) -> Option<usize> {
             .functions_in_file(b"discord-desktop-features-ui/src/profile_frame.rs")
             .into_iter()
             .map(|(start, _)| start)
+            .chain(functions_referencing(image, b"profile-frame-past"))
             .collect(),
     );
     let cover = callees(functions_referencing(image, b"profile-frame-cover-"));
