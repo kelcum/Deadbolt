@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -17,12 +17,14 @@ use crate::utils::image::{Callees, Image};
 
 const ROW: usize = 0x2c8;
 const OLD_ROW: usize = 0x2e0;
-const BUTTON: usize = 0x58;
+const BUTTON: usize = 0x68;
+const OLD_BUTTON: usize = 0x58;
 const NAMED_INTEGER: u8 = 5;
 
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static TOGGLED: LazyLock<Mutex<HashMap<u64, bool>>> = LazyLock::new(Mutex::default);
 static CLICKS: LazyLock<Mutex<HashMap<u64, usize>>> = LazyLock::new(Mutex::default);
+static BUTTON_SIZE: OnceLock<usize> = OnceLock::new();
 static SHOWN: Mutex<Option<(Instant, Vec<u64>)>> = Mutex::new(None);
 
 #[repr(C, align(8))]
@@ -36,8 +38,7 @@ struct Button {
     label: SharedString,
     click: *const Click,
     click_vtable: *const Vtable,
-    icon: u16,
-    flags: [u8; 6],
+    tail: [u64; 3],
 }
 
 const _: () = assert!(size_of::<Button>() == BUTTON);
@@ -138,6 +139,7 @@ fn button(
                 upload,
             })) as *const Click as usize
         });
+    let icon = u64::from(icon);
     Some(Button {
         id_kind: NAMED_INTEGER,
         id: upload,
@@ -145,8 +147,11 @@ fn button(
         label: SharedString::new(label),
         click: click as *const Click,
         click_vtable,
-        icon,
-        flags: [0; 6],
+        tail: if *BUTTON_SIZE.get()? == BUTTON {
+            [0, 0, icon]
+        } else {
+            [icon, 0, 0]
+        },
     })
 }
 
@@ -192,9 +197,9 @@ extern "C-unwind" fn detour<const SIZE: usize>(row: *mut Row<SIZE>, added: *mut 
     original(built.as_mut().map_or(row, |row| row), added)
 }
 
-fn locate(image: &Image) -> Result<(usize, usize), String> {
+fn locate(image: &Image) -> Result<(usize, usize, usize), String> {
     let bars = functions_referencing(image, b"tile-action-bar");
-    let mut found: Vec<(usize, usize)> = Vec::new();
+    let mut found: Vec<(usize, usize, usize)> = Vec::new();
     for tile in functions_referencing(image, b"tile-spoiler")
         .into_iter()
         .filter(|tile| bars.contains(tile))
@@ -222,22 +227,24 @@ fn locate(image: &Image) -> Result<(usize, usize), String> {
                 }
             };
             let row = [ROW, OLD_ROW].into_iter().find(|&size| holds(size))?;
-            (end - start < 0x200 && holds(BUTTON)).then_some((target, row))
+            let button = [BUTTON, OLD_BUTTON].into_iter().find(|&size| holds(size))?;
+            (end - start < 0x200).then_some((target, row, button))
         }));
     }
     found.sort_unstable();
     found.dedup();
-    let [(add, row)] = found[..] else {
+    let [(add, row, button)] = found[..] else {
         return Err(format!("add button not unique ({} matches)", found.len()));
     };
-    Ok((x86_entry(image, add, 3)?, row))
+    Ok((x86_entry(image, add, 3)?, row, button))
 }
 
 pub fn install(image: &Image) -> String {
-    let (target, row) = match locate(image) {
+    let (target, row, button) = match locate(image) {
         Ok(found) => found,
         Err(err) => return format!("AnonymiseFileNames: {err}"),
     };
+    let _ = BUTTON_SIZE.set(button);
     let detour = if row == ROW {
         detour::<ROW> as *const () as usize
     } else {
@@ -270,7 +277,7 @@ mod tests {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            let (found, _) = super::locate(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let (found, ..) = super::locate(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
             Pins::open(&image, "anonymise_file_names").address("add_button", found);
         }
     }
