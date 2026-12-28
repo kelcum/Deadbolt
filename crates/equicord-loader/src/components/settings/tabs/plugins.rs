@@ -1109,21 +1109,21 @@ fn management(g: &Gpui, enabled: usize) -> Div {
             MUTED,
         ),
     );
-    let card = if crate::plugins::client_import::has_deadbolt() {
-        g.child(
-            card,
-            g.button(
-                row(g, 0.0, START),
-                "Transfer from normal Deadbolt",
-                PRIMARY,
-                transfer_plugins,
-            ),
-        )
-    } else {
-        card
-    };
+    let mut buttons = row(g, 8.0, FLEX_END);
+    if crate::plugins::client_import::has_deadbolt() {
+        buttons = g.button_with(
+            buttons,
+            "Transfer from normal Deadbolt",
+            PRIMARY,
+            SMALL,
+            false,
+            None,
+            false,
+            transfer_plugins,
+        );
+    }
     if enabled == 0 {
-        return card;
+        return g.child(card, buttons);
     }
     let disable = g
         .confirm_button(
@@ -1151,7 +1151,7 @@ fn management(g: &Gpui, enabled: usize) -> Div {
                 disable_all_armed,
             )
         });
-    g.child(card, disable)
+    g.child(card, g.child(buttons, disable))
 }
 
 fn maybe_mark_component_restart(plugin: &str, key: &str) {

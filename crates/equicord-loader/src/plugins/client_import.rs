@@ -13,6 +13,8 @@ use crate::home;
 
 const LIMIT: u64 = 8 << 20;
 
+const INTERNAL: [&str; 3] = ["ConcatenatedComponentExtractor", "ConcatenatedModules", "FixDiscordCss"];
+
 const RENAMED: [(&str, &str); 4] = [
     ("BetterChatExports", "ChatExport"),
     ("Game mute presets", "GameMuteServers"),
@@ -240,7 +242,7 @@ pub(super) fn run(args: &Value) -> Result<Value, String> {
             };
             let is_on = config.get("enabled") == Some(&Value::Bool(true));
             if !known.contains(name.as_str()) {
-                if is_on && !name.ends_with("API") {
+                if is_on && !name.ends_with("API") && !INTERNAL.contains(&name.as_str()) {
                     missing.push(name.clone());
                 }
                 continue;

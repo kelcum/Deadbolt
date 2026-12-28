@@ -2590,20 +2590,20 @@ impl Gpui {
         let id = moves(asset);
         #[cfg(all(windows, target_arch = "x86_64"))]
         if id.is_some() {
-            image_frames::drawn(image_frames::pace(asset));
+            image_frames::drawn();
         }
         self.raster(asset, [size; 2], radius, false, id)
     }
 
     pub fn animated_cover_image(&self, asset: &str, size: f32, radius: f32, id: u64) -> Div {
         #[cfg(all(windows, target_arch = "x86_64"))]
-        image_frames::drawn(image_frames::Pace::Native);
+        image_frames::drawn();
         self.raster(asset, [size; 2], radius, true, Some(id))
     }
 
     pub(crate) fn animated_cover(&self, asset: &str, width: f32, height: f32, radius: f32, id: u64) -> Div {
         #[cfg(all(windows, target_arch = "x86_64"))]
-        image_frames::drawn(image_frames::Pace::Native);
+        image_frames::drawn();
         self.raster(asset, [width, height], radius, true, Some(id))
     }
 
@@ -2613,7 +2613,7 @@ impl Gpui {
 
     pub(crate) fn animated_cover_fill_width(&self, asset: &str, height: f32, radius: f32, id: u64) -> Div {
         #[cfg(all(windows, target_arch = "x86_64"))]
-        image_frames::drawn(image_frames::Pace::Native);
+        image_frames::drawn();
         let width = (u64::from(1.0f32.to_bits()) << 32) | 2;
         let height = u64::from((height * zoom()).to_bits()) << 32;
         self.sized_raster(asset, [width, height], radius, true, Some(id))
@@ -2629,7 +2629,7 @@ impl Gpui {
         let animation_id = asset.contains(".gif").then(|| {
             let mut hasher = std::hash::DefaultHasher::new();
             std::hash::Hash::hash(asset, &mut hasher);
-            image_frames::drawn(image_frames::Pace::Native);
+            image_frames::drawn();
             std::hash::Hasher::finish(&hasher)
         });
         let image = self.style(self.sized_raster(asset, full, radius, cover, animation_id), |style| {
@@ -3206,17 +3206,27 @@ impl Gpui {
                 style.put(style.layout.align_items, 4u8);
                 style.put(style.layout.justify_content, 4u8);
             });
-            let group = self.style(self.flex(self.text(label, 14.0, 500.0, [0.0; 4])), |style| {
-                style.put(style.layout.align_items, 4u8);
-            });
-            let glyph = self.svg_layer(group, icon, |style| {
-                let side = if label.ends_with('\u{2003}') { 8 } else { 24 };
-                style.px::<1>(style.layout.inset + side, -4.0);
+            let words = label.trim();
+            let after = !label.ends_with(words);
+            let blank = if after {
+                &label[words.len()..]
+            } else {
+                &label[..label.len() - words.len()]
+            };
+            let hidden = |text| {
+                self.style(self.flex(self.text(text, 14.0, 500.0, [0.0; 4])), |style| {
+                    style.put(style.layout.align_items, 4u8);
+                })
+            };
+            let blank = self.svg_layer(hidden(blank), icon, |style| {
+                style.px::<1>(style.layout.inset + if after { 24 } else { 8 }, 6.0);
                 style.px::<2>(style.layout.size, icon_size);
                 if icon == "icons/HeartOutline.svg" {
                     style.put(style.layout.text_color + 4, [0.91f32, 0.75, 0.71, 1.0]);
                 }
             });
+            let [first, last] = if after { [hidden(words), blank] } else { [blank, hidden(words)] };
+            let glyph = self.child(self.child(self.flex(self.div()), first), last);
             row = self.child(row, self.child(button, self.child(layer, glyph)));
         }
         row

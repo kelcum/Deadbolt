@@ -143,7 +143,10 @@ function openImportModal(initial?: ImportSource[], firstRun = false) {
         footer: footer(),
         onAction(action: string) {
             const [kind, id] = action.split(":");
-            if (kind === "close") return void handle.close();
+            if (kind === "close") {
+                settings.store.offered = true;
+                return void handle.close();
+            }
             if (kind === "restart") return void relaunch?.();
             if (kind === "pick") selected = id;
             if (kind === "toggle") opts[id] = !opts[id];
@@ -152,6 +155,7 @@ function openImportModal(initial?: ImportSource[], firstRun = false) {
                 const possible = can();
                 try {
                     result = Native.clientImportRun(selected, Object.fromEntries(Object.keys(possible).map(k => [k, possible[k] && opts[k]])));
+                    settings.store.offered = true;
                 } catch (e) {
                     error = e instanceof Error ? e.message : String(e);
                 }
@@ -159,6 +163,7 @@ function openImportModal(initial?: ImportSource[], firstRun = false) {
             handle.update({ title: result ? "All moved over" : title, body: body(), footer: footer() });
         },
         onClose() {
+            settings.store.offered = true;
             if (modal === handle) modal = null;
         },
     }) as Equicord.CustomModalHandle;
@@ -179,7 +184,6 @@ definePlugin({
     start() {
         if (settings.store.offered) return;
         timer = setTimeout(() => {
-            settings.store.offered = true;
             let sources: ImportSource[] = [];
             try {
                 sources = Native.clientImportSources();
@@ -187,6 +191,7 @@ definePlugin({
                 equicord.log.warn("ClientImport", e);
             }
             if (sources.length) openImportModal(sources, true);
+            else settings.store.offered = true;
         }, 6000);
     },
 
