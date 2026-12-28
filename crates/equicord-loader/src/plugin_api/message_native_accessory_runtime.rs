@@ -392,7 +392,11 @@ pub(crate) fn gif_folder_node(index: usize) -> Option<usize> {
     let targets = TARGETS.get()?;
     let workspace = std::num::NonZeroU64::new(crate::patches::open_channel::workspace_accessory_id())
         .or_else(|| std::num::NonZeroU64::new(gpui::workspace_id()))?;
-    let view = PreparedView::new(HostedContent::GifCollections(Some(index)), workspace.get() as usize, targets)?;
+    let view = PreparedView::new(
+        HostedContent::GifCollections(Some(index)),
+        workspace.get() as usize,
+        targets,
+    )?;
     Some(view.into_node(targets))
 }
 
@@ -401,9 +405,12 @@ pub(crate) fn prepend_gif_collections(stock: usize) -> usize {
     let Some(targets) = TARGETS.get() else { return stock };
     let Some(workspace) = std::num::NonZeroU64::new(crate::patches::open_channel::workspace_accessory_id())
         .or_else(|| std::num::NonZeroU64::new(gpui::workspace_id()))
-    else { return stock };
-    let Some(view) = PreparedView::new(HostedContent::GifCollections(None), workspace.get() as usize, targets)
-    else { return stock };
+    else {
+        return stock;
+    };
+    let Some(view) = PreparedView::new(HostedContent::GifCollections(None), workspace.get() as usize, targets) else {
+        return stock;
+    };
     let mut node = view.into_node(targets);
     // SAFETY: tag zero is the native owned Leyline box variant. The caller
     // transfers stock once and the validated appender consumes that child.

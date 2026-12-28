@@ -978,7 +978,9 @@ fn shared_append(
         .ok_or("shared action list append bounds unavailable")?;
     let code: Vec<_> = Decoder::with_ip(
         64,
-        image.read(start, end - start).ok_or("shared action list append unreadable")?,
+        image
+            .read(start, end - start)
+            .ok_or("shared action list append unreadable")?,
         start as u64,
         DecoderOptions::NONE,
     )

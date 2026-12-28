@@ -236,9 +236,7 @@ fn keeps_time(image: &Image, function: usize) -> bool {
         code.iter()
             .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
             .find(|ins| {
-                ins.mnemonic() == Mnemonic::Mov
-                    && ins.op0_kind() == OpKind::Memory
-                    && ins.op1_register() == register
+                ins.mnemonic() == Mnemonic::Mov && ins.op0_kind() == OpKind::Memory && ins.op1_register() == register
             })
             .map(|ins| (ins.memory_base(), ins.memory_displacement64()))
     };

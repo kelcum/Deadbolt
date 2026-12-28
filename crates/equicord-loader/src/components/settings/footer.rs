@@ -140,7 +140,11 @@ fn locate_row(image: &Image, push_element: usize) -> Result<(usize, usize), Stri
         }
         ControlFlow::Continue(())
     });
-    let &[(_, inner, ..), (site, push, Value::Returned(Some(footer)), Value::Returned(Some(row)))] = &pushes[..] else {
+    let &[
+        (_, inner, ..),
+        (site, push, Value::Returned(Some(footer)), Value::Returned(Some(row))),
+    ] = &pushes[..]
+    else {
         return Err("settings footer does not push its version row".into());
     };
     if inner != push || row != push || footer == push {
@@ -214,11 +218,13 @@ pub(super) fn install(image: &Image) {
     let entry = footer_child_detour as *const () as usize;
     #[cfg(target_arch = "aarch64")]
     let entry = footer_child_entry as *const () as usize;
-    let found = locate(image).map(|(site, callee)| (site, callee, entry)).or_else(|err| {
-        let native = better_activities::native().ok_or(err)?;
-        locate_row(image, native.push_element)
-            .map(|(site, callee)| (site, callee, footer_row_detour as *const () as usize))
-    });
+    let found = locate(image)
+        .map(|(site, callee)| (site, callee, entry))
+        .or_else(|err| {
+            let native = better_activities::native().ok_or(err)?;
+            locate_row(image, native.push_element)
+                .map(|(site, callee)| (site, callee, footer_row_detour as *const () as usize))
+        });
     match found.and_then(|(site, callee, entry)| {
         replace_direct_call(image, site, callee, entry, || {
             FOOTER_CHILD.store(callee, Ordering::Release);

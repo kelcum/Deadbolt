@@ -14,7 +14,8 @@ use crate::plugins::natives;
 use crate::utils::flow;
 use crate::utils::image::{Callees, Image, Slots};
 
-const OP: &[u8] = b"discord_desktop_voice::voice::op_runner::run<discord_desktop_voice::voice::op_runner::account_op_then<\
+const OP: &[u8] =
+    b"discord_desktop_voice::voice::op_runner::run<discord_desktop_voice::voice::op_runner::account_op_then<\
 alloc::boxed::Box<dyn core::ops::function::FnOnce(&'_ libdiscord::client::inner::Client) -> \
 core::result::Result<(), anyhow::Error> + core::marker::Send>, discord_desktop_voice::voice::op_runner::account_op<";
 const LABEL: &str = "voice settings";
@@ -469,7 +470,13 @@ fn with_client(task: impl FnOnce(Client) + Send + 'static) -> bool {
         unsafe {
             let op: extern "C-unwind" fn(*mut c_void, *const u8, usize, *mut Task, *const TaskTable) =
                 std::mem::transmute(voice.op);
-            op(app, LABEL.as_ptr(), LABEL.len(), Box::into_raw(Box::new(task)), &TASK_TABLE);
+            op(
+                app,
+                LABEL.as_ptr(),
+                LABEL.len(),
+                Box::into_raw(Box::new(task)),
+                &TASK_TABLE,
+            );
         }
     });
     if queued {
@@ -673,13 +680,11 @@ fn set_device(args: &Value, kind: u8) -> Result<Value, String> {
     let Some(devices) = VOICE.get().and_then(|voice| voice.devices) else {
         return Ok(Value::Bool(false));
     };
-    Ok(Value::Bool(with_client(move |client| {
-        unsafe {
-            let set: extern "C-unwind" fn(Client, u8, *const u8, usize) -> usize = std::mem::transmute(devices.set);
-            let drop_task: extern "C-unwind" fn(*mut usize) = std::mem::transmute(devices.drop_task);
-            let mut task = set(client, kind, id.as_ptr(), id.len());
-            drop_task(&mut task);
-        }
+    Ok(Value::Bool(with_client(move |client| unsafe {
+        let set: extern "C-unwind" fn(Client, u8, *const u8, usize) -> usize = std::mem::transmute(devices.set);
+        let drop_task: extern "C-unwind" fn(*mut usize) = std::mem::transmute(devices.drop_task);
+        let mut task = set(client, kind, id.as_ptr(), id.len());
+        drop_task(&mut task);
     })))
 }
 

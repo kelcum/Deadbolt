@@ -190,7 +190,12 @@ fn walker(image: &Image, mark: usize) -> Option<usize> {
 }
 
 fn guarded(image: &Image, call: usize) -> Result<Site, String> {
-    let bad = || format!("the search marker call at {:#x} has no plain null check", call - image.base);
+    let bad = || {
+        format!(
+            "the search marker call at {:#x} has no plain null check",
+            call - image.base
+        )
+    };
     let (start, _) = image.function_bounds(call).ok_or_else(bad)?;
     let code = x86_code(image, start, call + 16);
     let at = code.iter().position(|ins| ins.ip() as usize == call).ok_or_else(bad)?;
@@ -201,9 +206,7 @@ fn guarded(image: &Image, call: usize) -> Result<Site, String> {
         .ip();
     let after = code[at].next_ip();
     let skips: Vec<usize> = (1..at)
-        .filter(|&i| {
-            code[i].mnemonic() == Mnemonic::Je && (after..=next).contains(&code[i].near_branch_target())
-        })
+        .filter(|&i| code[i].mnemonic() == Mnemonic::Je && (after..=next).contains(&code[i].near_branch_target()))
         .collect();
     let [skip] = skips[..] else { return Err(bad()) };
     let test = &code[skip - 1];
@@ -272,7 +275,11 @@ fn locate(image: &Image) -> Result<Targets, String> {
 }
 
 fn hook(image: &Image) -> Result<(), String> {
-    let Targets { mark: marker, searched, sites } = locate(image)?;
+    let Targets {
+        mark: marker,
+        searched,
+        sites,
+    } = locate(image)?;
     MARK.store(marker, Ordering::Release);
     SEARCHED.store(searched, Ordering::Release);
     for site in &sites {
@@ -336,7 +343,10 @@ mod tests {
         assert_eq!(marked("Cat cat", &["cat"], true, true), ["cat"]);
         assert_eq!(marked("łódź ŁÓDŹ łódźka", &["Łódź"], true, false), ["łódź", "ŁÓDŹ"]);
         assert_eq!(marked("İstanbul istanbul", &["istanbul"], true, false), ["istanbul"]);
-        assert_eq!(marked("new york new", &["new", "new york"], true, false), ["new york", "new"]);
+        assert_eq!(
+            marked("new york new", &["new", "new york"], true, false),
+            ["new york", "new"]
+        );
         assert_eq!(marked("c++ is c++x", &["c++"], true, false), ["c++"]);
         assert_eq!(marked("aaaa", &["aa"], false, false), ["aa", "aa"]);
         assert_eq!(marked("", &["a"], true, false), [""; 0]);
@@ -350,8 +360,17 @@ mod tests {
         };
         let targets = locate(&image).unwrap_or_else(|error| panic!("{error}"));
         for site in &targets.sites {
-            println!("call {:#x} skip {:#x}+{}", site.call - image.base, site.skip - image.base, site.len);
+            println!(
+                "call {:#x} skip {:#x}+{}",
+                site.call - image.base,
+                site.skip - image.base,
+                site.len
+            );
         }
-        println!("mark {:#x} searched {:#x}", targets.mark - image.base, targets.searched - image.base);
+        println!(
+            "mark {:#x} searched {:#x}",
+            targets.mark - image.base,
+            targets.searched - image.base
+        );
     }
 }

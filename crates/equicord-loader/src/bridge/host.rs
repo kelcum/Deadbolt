@@ -1538,7 +1538,14 @@ pub(super) fn call_json(shared: &Shared, owner: &str, method: &str, args: &[Valu
         }
         "host.saveBytes" => {
             let bytes = b64_decode(str_arg(2));
-            save_bytes(owner, u32_arg(0), str_arg(1).to_owned(), bytes, bool_arg(3), bool_arg(4));
+            save_bytes(
+                owner,
+                u32_arg(0),
+                str_arg(1).to_owned(),
+                bytes,
+                bool_arg(3),
+                bool_arg(4),
+            );
             Value::Null
         }
         "host.image" => {

@@ -1319,9 +1319,9 @@ fn paste_crop_replaces_the_upload_in_place() {
         act(&mut rig, "image-pointer", &format!("drag,{end}"));
         act(&mut rig, "image-pointer", &format!("up,{end}"));
         settle(&mut rig, "PasteCrop", |storage| {
-            storage["result"]["body"]
-                .as_str()
-                .is_some_and(|body| body.contains(r#""label":"Undo","action":"undo","size":"small","variant":"secondary","disabled":false"#))
+            storage["result"]["body"].as_str().is_some_and(|body| {
+                body.contains(r#""label":"Undo","action":"undo","size":"small","variant":"secondary","disabled":false"#)
+            })
         });
         act(&mut rig, "save", "");
         let storage = settle(&mut rig, "PasteCrop", |storage| storage["result"]["closed"] == true);
@@ -1334,7 +1334,10 @@ fn paste_crop_replaces_the_upload_in_place() {
             ])
         );
         let image = &storage["image"];
-        assert_eq!((&image[0], &image[1], &image[2]), (&json!("5"), &json!(size[0]), &json!(size[1])));
+        assert_eq!(
+            (&image[0], &image[1], &image[2]),
+            (&json!("5"), &json!(size[0]), &json!(size[1]))
+        );
         if covered.is_null() {
             assert_ne!(image[3], json!([30, 100, 200, 255]), "{style}");
             assert_ne!(image[4], json!([0, 100, 200, 255]), "{style}");
@@ -1358,8 +1361,14 @@ fn upload_queue_reorders_renames_and_removes() {
             .filter_map(|upload| upload[1].as_str().map(str::to_owned))
             .collect()
     };
-    let shows = |storage: &Value, text: &str| storage["result"]["body"].as_str().is_some_and(|body| body.contains(text));
-    settle(&mut rig, "UploadQueue", |storage| shows(storage, "3 pending attachments"));
+    let shows = |storage: &Value, text: &str| {
+        storage["result"]["body"]
+            .as_str()
+            .is_some_and(|body| body.contains(text))
+    };
+    settle(&mut rig, "UploadQueue", |storage| {
+        shows(storage, "3 pending attachments")
+    });
     act(&mut rig, "down:1", "");
     settle(&mut rig, "UploadQueue", |storage| {
         names(storage) == ["second.jpg", "first.png", "third.zip"] && shows(storage, "1. second.jpg")
@@ -1372,7 +1381,9 @@ fn upload_queue_reorders_renames_and_removes() {
     let storage = settle(&mut rig, "UploadQueue", |storage| shows(storage, "Confirm remove"));
     assert_eq!(names(&storage).len(), 3);
     act(&mut rig, "remove:1", "");
-    settle(&mut rig, "UploadQueue", |storage| names(storage) == ["second.jpg", "a_b.zip"]);
+    settle(&mut rig, "UploadQueue", |storage| {
+        names(storage) == ["second.jpg", "a_b.zip"]
+    });
     rig.disable("UploadQueue");
 }
 
@@ -1386,7 +1397,10 @@ fn draft_uploads_reject_when_the_client_has_none() {
         } });"#,
     );
     let storage = settle(&mut rig, "DraftTest", |storage| !storage["error"].is_null());
-    assert_eq!(storage["error"], "Draft attachments are not available on this Discord version.");
+    assert_eq!(
+        storage["error"],
+        "Draft attachments are not available on this Discord version."
+    );
 }
 
 #[test]
@@ -16432,10 +16446,13 @@ fn favorite_anything_stars_media_from_the_message_hover_bar() {
     rig.builtin(plugin);
     rig.pump();
     for (id, message) in [
-        (32, json!({"message_snapshots":[{"message":{"embeds":[
-            {"video":{"url":"https://example.invalid/b.mp4"}},
-            {"thumbnail":{"url":"file:///ignore"}}
-        ]}}]})),
+        (
+            32,
+            json!({"message_snapshots":[{"message":{"embeds":[
+                {"video":{"url":"https://example.invalid/b.mp4"}},
+                {"thumbnail":{"url":"file:///ignore"}}
+            ]}}]}),
+        ),
         (33, json!({"content":"plain"})),
     ] {
         let mut message = message;
@@ -16443,7 +16460,11 @@ fn favorite_anything_stars_media_from_the_message_hover_bar() {
         message["channel_id"] = json!("31");
         crate::api::state::ingest("MESSAGE_CREATE", &message.to_string());
     }
-    assert!(visible_for_slot("message_accessory").iter().all(|entry| entry.owner != plugin));
+    assert!(
+        visible_for_slot("message_accessory")
+            .iter()
+            .all(|entry| entry.owner != plugin)
+    );
     let hover = |rig: &mut Rig, id| {
         invalidate_slot(POPOVER, 31, id);
         resolve_nodes(POPOVER, 31, id, visible_for_slot(POPOVER));
@@ -16455,7 +16476,12 @@ fn favorite_anything_stars_media_from_the_message_hover_bar() {
     assert_eq!(hover(&mut rig, 33), None);
     for (label, saved) in [("Favorite b.mp4", 1), ("Unfavorite b.mp4", 0)] {
         assert_eq!(hover(&mut rig, 32), Some(json!(label)));
-        rig.click("message_popover", plugin, plugin, json!({ "channelId": "31", "messageId": "32" }));
+        rig.click(
+            "message_popover",
+            plugin,
+            plugin,
+            json!({ "channelId": "31", "messageId": "32" }),
+        );
         let picker = visible_for_slot("expression_picker");
         let picker = picker.iter().find(|entry| entry.owner == plugin).unwrap();
         assert_eq!(picker.meta["items"].as_array().unwrap().len(), saved);
@@ -17003,7 +17029,12 @@ fn keybind_editor_moves_discord_shortcuts_to_other_keys() {
         match rig.before("equicord:keydown", &event.to_string()) {
             Some(Verdict::Replace(next)) => {
                 let next: Value = serde_json::from_str(&next).unwrap();
-                format!("{}{}{}", if next["ctrl"] == true { "ctrl+" } else { "" }, if next["shift"] == true { "shift+" } else { "" }, next["key"].as_str().unwrap())
+                format!(
+                    "{}{}{}",
+                    if next["ctrl"] == true { "ctrl+" } else { "" },
+                    if next["shift"] == true { "shift+" } else { "" },
+                    next["key"].as_str().unwrap()
+                )
             }
             Some(Verdict::Drop) => "blocked".into(),
             _ => "kept".into(),
@@ -20167,9 +20198,15 @@ fn full_vc_pfp_registers_native_tile_styles() {
         rig.after("VOICE_STATE_UPDATE", &vs.to_string());
     }
     let sheet = css();
-    assert!(sheet.contains(r#"#call-tile-avatar[data-native-key="10"], #call-tile-avatar-10 {"#), "{sheet}");
+    assert!(
+        sheet.contains(r#"#call-tile-avatar[data-native-key="10"], #call-tile-avatar-10 {"#),
+        "{sheet}"
+    );
     assert!(sheet.contains("/avatars/10/mine.png?size=1024"), "{sheet}");
-    assert!(sheet.contains("/guilds/1/users/11/avatars/a_server.png?size=1024"), "{sheet}");
+    assert!(
+        sheet.contains("/guilds/1/users/11/avatars/a_server.png?size=1024"),
+        "{sheet}"
+    );
     assert!(!sheet.contains("call-tile-avatar-12"), "{sheet}");
     let issues = crate::components::gpui::surface_css::diagnostics(&sheet);
     assert!(issues.is_empty(), "{issues:?}");
@@ -27057,7 +27094,14 @@ fn deadbolt_team_badges_come_before_custom_badges_and_hidden_ones_stay_hidden() 
         json!(["#e9eef4", "#a7b1bd", "#ffffff", "#c3ccd6"])
     );
 
-    let opened = || crate::components::plugin_modal::OPENED.lock().unwrap().last().unwrap().to_string();
+    let opened = || {
+        crate::components::plugin_modal::OPENED
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .to_string()
+    };
     let press = |rig: &mut Rig, action: String| {
         rig.after(
             "equicord:extension-click",
@@ -27075,7 +27119,11 @@ fn deadbolt_team_badges_come_before_custom_badges_and_hidden_ones_stay_hidden() 
         .find(|badge| badge.text("id") == Some("deadbolt_contributor_badge"))
         .unwrap();
     press(&mut rig, format!("badge:{zot}:deadbolt_contributor_badge"));
-    assert!(opened().contains("plugin_card") || opened().contains("has not made any plugins"), "{}", opened());
+    assert!(
+        opened().contains("plugin_card") || opened().contains("has not made any plugins"),
+        "{}",
+        opened()
+    );
     press(&mut rig, format!("badge:{user}:deadbolt_creator_badge"));
     let crate::plugin_api::badges::Source::Plugin { key, index, .. } = contributor.source else {
         panic!("the contributor badge is not a plugin badge");
@@ -27088,7 +27136,10 @@ fn deadbolt_team_badges_come_before_custom_badges_and_hidden_ones_stay_hidden() 
     rig.pump();
     assert!(!opened().contains("Forged"), "{}", opened());
 
-    crate::api::state::ingest("READY", &json!({ "user": { "id": user, "username": "k3" } }).to_string());
+    crate::api::state::ingest(
+        "READY",
+        &json!({ "user": { "id": user, "username": "k3" } }).to_string(),
+    );
     let order = || -> Vec<String> {
         crate::plugin_api::badges::for_profile(user, "")
             .iter()
@@ -27096,12 +27147,20 @@ fn deadbolt_team_badges_come_before_custom_badges_and_hidden_ones_stay_hidden() 
             .collect()
     };
     let page = rig.render_ui("DeadboltBadges", "arrange").unwrap().to_string();
-    assert!(page.contains("NOCT Creator") && page.contains("Hidden") && page.contains("The Owner"), "{page}");
+    assert!(
+        page.contains("NOCT Creator") && page.contains("Hidden") && page.contains("The Owner"),
+        "{page}"
+    );
     rig.ui_action("DeadboltBadges", "arrange", "down|deadbolt_creator_badge", None);
     rig.ui_action("DeadboltBadges", "arrange", "down|deadbolt_creator_badge", None);
     rig.pump();
-    assert_eq!(order(), ["vitra_creator_badge", "deadbolt_creator_badge", "requested_aa"]);
-    crate::plugin_api::badges::arrange(&json!({ "userId": user, "order": ["requested_aa"], "hidden": ["vitra_creator_badge"] }));
+    assert_eq!(
+        order(),
+        ["vitra_creator_badge", "deadbolt_creator_badge", "requested_aa"]
+    );
+    crate::plugin_api::badges::arrange(
+        &json!({ "userId": user, "order": ["requested_aa"], "hidden": ["vitra_creator_badge"] }),
+    );
     assert_eq!(order(), ["requested_aa", "deadbolt_creator_badge"]);
     crate::plugin_api::badges::arrange(&json!({ "userId": "7", "order": [], "hidden": ["requested_aa"] }));
     assert_eq!(order().len(), 3);
@@ -27176,8 +27235,12 @@ fn deadbolt_lyrics_presence_takes_lyrics_of_a_song_with_a_cut_ending() {
         assert!(matches!(rig.before(key, &frame), Some(Verdict::Replace(_))));
         for (id, status, body) in [
             (1, 404, json!({})),
-            (2, 200, json!({ "status": "success", "data": { "title": title, "artist": "Artist", "duration": duration,
-                "timed_lyrics": [{ "start_time": 5000, "text": "One" }, { "start_time": 120_000, "text": "Two" }] } })),
+            (
+                2,
+                200,
+                json!({ "status": "success", "data": { "title": title, "artist": "Artist", "duration": duration,
+                "timed_lyrics": [{ "start_time": 5000, "text": "One" }, { "start_time": 120_000, "text": "Two" }] } }),
+            ),
             (3, 200, json!([])),
             (4, 200, json!([])),
             (5, 200, json!([])),
@@ -27194,7 +27257,11 @@ fn deadbolt_lyrics_presence_takes_lyrics_of_a_song_with_a_cut_ending() {
             panic!("the presence was not rewritten");
         };
         let sent = serde_json::from_str::<Value>(&sent).unwrap()["d"]["activities"][0]["details"].clone();
-        assert_eq!(sent, if takes { "One" } else { "Song (feat. Other)" }, "{title} {duration}");
+        assert_eq!(
+            sent,
+            if takes { "One" } else { "Song (feat. Other)" },
+            "{title} {duration}"
+        );
     }
 }
 
@@ -29153,7 +29220,10 @@ fn plugin_storage_that_was_locked_at_first_is_not_replaced() {
     drop(held);
     assert_eq!(rig.storage("TestLocked"), json!({ "notes": ["one"] }));
     rig.after("STORE", r#"{"key":"second","value":2}"#);
-    assert_eq!(rig.storage("TestLocked"), json!({ "notes": ["one"], "first": 1, "second": 2 }));
+    assert_eq!(
+        rig.storage("TestLocked"),
+        json!({ "notes": ["one"], "first": 1, "second": 2 })
+    );
 }
 
 #[test]
@@ -29197,7 +29267,10 @@ fn deadbolt_mention_recent_first_and_reduced_motion_plus() {
     }
     rig.builtin("MentionRecentFirst");
     rig.pump();
-    assert_eq!(settings_model::value("test.setMentionOrder"), Some(json!(["7", "6", "8"])));
+    assert_eq!(
+        settings_model::value("test.setMentionOrder"),
+        Some(json!(["7", "6", "8"]))
+    );
     rig.disable("MentionRecentFirst");
     assert_eq!(settings_model::value("test.setMentionOrder"), Some(json!([])));
     rig.builtin("ReducedMotionPlus");
@@ -29224,14 +29297,23 @@ fn strike_plate_previews_applies_and_restores() {
             .map(|s| s["css"].as_str().unwrap().to_owned())
     };
     assert_eq!(sheet(), None);
-    for (action, shown) in [("preview", true), ("cancel", false), ("apply", true), ("restore", false), ("apply", true)] {
+    for (action, shown) in [
+        ("preview", true),
+        ("cancel", false),
+        ("apply", true),
+        ("restore", false),
+        ("apply", true),
+    ] {
         rig.ui_action("StrikePlate", "look", action, None);
         assert_eq!(sheet().is_some(), shown, "{action}");
         assert!(rig.render_ui("StrikePlate", "look").is_some());
     }
     let issues = crate::components::gpui::surface_css::diagnostics(&sheet().unwrap());
     assert!(issues.is_empty(), "{issues:?}");
-    state::ingest("GUILD_CREATE", r#"{"id":"1","name":"g","channels":[{"id":"20","type":0,"name":"c"}]}"#);
+    state::ingest(
+        "GUILD_CREATE",
+        r#"{"id":"1","name":"g","channels":[{"id":"20","type":0,"name":"c"}]}"#,
+    );
     rig.after("equicord:channel-select", r#"{"channelId":"20","guildId":"1"}"#);
     let issues = crate::components::gpui::surface_css::diagnostics(&sheet().unwrap());
     assert!(issues.is_empty(), "{issues:?}");

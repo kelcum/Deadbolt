@@ -92,7 +92,9 @@ pub(super) fn clean(name: &str, mut data: Vec<u8>, batch: &mut Batch) -> Option<
             Ok(None) => {}
             Err(err) => {
                 log(&format!("StripImageMetadata: an image was left as it is: {err}"));
-                let text = format!("Couldn't remove hidden photo info from {name}. It can still hold details like your location.");
+                let text = format!(
+                    "Couldn't remove hidden photo info from {name}. It can still hold details like your location."
+                );
                 batch.messages.push((text, "critical"));
             }
         }

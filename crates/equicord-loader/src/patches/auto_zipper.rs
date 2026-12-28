@@ -436,10 +436,12 @@ fn locate(image: &Image) -> Result<Found, String> {
     let direct = |function: usize| -> BTreeSet<usize> { image.callees(function, Callees::CALLS).into_iter().collect() };
     let handlers = callers(add);
     let (staging, adding) = (direct(stage), direct(add));
-    let pasted = choose(functions_referencing(image, b"clipboard"), Survivors::One, |function| {
-        let calls = direct(function);
-        let uploads = image.function_bounds(function).is_some_and(|(start, end)| {
-            flow::walk(image, start, end, |insn, state| {
+    let pasted =
+        choose(functions_referencing(image, b"clipboard"), Survivors::One, |function| {
+            let calls = direct(function);
+            let uploads =
+                image.function_bounds(function).is_some_and(|(start, end)| {
+                    flow::walk(image, start, end, |insn, state| {
                 let sized = matches!(
                     (insn.op, state.argument(2)),
                     (Op::Call(Target::Direct(call)), Value::Loaded { from: Holder::Argument(2), offset: 0x10, .. })
@@ -448,13 +450,15 @@ fn locate(image: &Image) -> Result<Found, String> {
                 if sized { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
             })
             .is_some()
-        });
-        let stages = calls.iter().any(|call| adding.contains(call) && !staging.contains(call));
-        (uploads && stages && !callers(function).is_disjoint(&handlers))
-            .then_some(function)
-            .ok_or_else(|| format!("{function:#x} does not stage a pasted image"))
-    })
-    .named("paste image");
+                });
+            let stages = calls
+                .iter()
+                .any(|call| adding.contains(call) && !staging.contains(call));
+            (uploads && stages && !callers(function).is_disjoint(&handlers))
+                .then_some(function)
+                .ok_or_else(|| format!("{function:#x} does not stage a pasted image"))
+        })
+        .named("paste image");
     Ok(Found {
         paste: pasted.and_then(|pasted| x86_entry(image, pasted, 4)),
         stage: x86_entry(image, stage, 3)?,
@@ -484,10 +488,17 @@ pub fn install(image: &Image) -> String {
         Ok(()) => {
             upload_images::register();
             let pasted = found.paste.and_then(|paste| unsafe {
-                Hook::install_all(&[(paste, paste_detour as *const () as usize, &PASTE)]).map_err(|(_, err)| err.to_string())
+                Hook::install_all(&[(paste, paste_detour as *const () as usize, &PASTE)])
+                    .map_err(|(_, err)| err.to_string())
             });
-            let pasted = pasted.map_or_else(|err| format!(", pasted images are left alone: {err}"), |()| String::new());
-            format!("AutoZipper: hooked file staging at {:#x}{pasted}", found.stage - image.base)
+            let pasted = pasted.map_or_else(
+                |err| format!(", pasted images are left alone: {err}"),
+                |()| String::new(),
+            );
+            format!(
+                "AutoZipper: hooked file staging at {:#x}{pasted}",
+                found.stage - image.base
+            )
         }
         Err((_, err)) => format!("AutoZipper: {err}"),
     }
@@ -510,7 +521,10 @@ mod tests {
             pins.address("add", found.add);
             pins.address("drop", found.dropped);
             if variable == "EQUICORD_TEST_PE" {
-                println!("paste {:#x}", found.paste.unwrap_or_else(|err| panic!("{err}")) - image.base);
+                println!(
+                    "paste {:#x}",
+                    found.paste.unwrap_or_else(|err| panic!("{err}")) - image.base
+                );
             }
         }
     }
@@ -525,7 +539,12 @@ mod tests {
             out.extend([kind, body, &[0; 4]].concat());
             out
         };
-        let plain = [b"\x89PNG\r\n\x1a\n".to_vec(), chunk(b"IHDR", &[0; 13]), chunk(b"IEND", b"")].concat();
+        let plain = [
+            b"\x89PNG\r\n\x1a\n".to_vec(),
+            chunk(b"IHDR", &[0; 13]),
+            chunk(b"IEND", b""),
+        ]
+        .concat();
         let mut data = plain.clone();
         data.splice(33..33, chunk(b"tEXt", b"GPS\0here"));
         let mut text = b"image.png".to_vec();

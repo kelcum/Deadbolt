@@ -582,7 +582,8 @@ thread_local! {
 
 fn install_tab(image: &Image, tabs_append: usize) -> Result<(), String> {
     let (collector, label) = locate_stock_tabs(image, tabs_append)?;
-    let [id, interaction_id, position] = locate_stock_tab_identity(image, image.function_start(label.0).ok_or("Mana tab builder missing")?)?;
+    let [id, interaction_id, position] =
+        locate_stock_tab_identity(image, image.function_start(label.0).ok_or("Mana tab builder missing")?)?;
     let message = locate_tab_message(image, position.0)?;
     replace_direct_call(
         image,
@@ -910,7 +911,8 @@ fn locates_mana_picker_attachments() {
     let (collector, label) = locate_stock_tabs(&image, sites.tabs).expect("Mana stock tab route");
     pins.address("mana_tab_collector", collector.0);
     pins.address("mana_tab_label", label.0);
-    let [id, interaction, click] = locate_stock_tab_identity(&image, image.function_start(label.0).unwrap()).expect("Mana stock tab identity");
+    let [id, interaction, click] =
+        locate_stock_tab_identity(&image, image.function_start(label.0).unwrap()).expect("Mana stock tab identity");
     pins.address("mana_tab_id", id.0);
     pins.address("mana_tab_interaction_id", interaction.0);
     pins.address("mana_tab_action", click.0);

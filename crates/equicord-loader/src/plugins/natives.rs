@@ -469,7 +469,12 @@ fn list_toolbox_actions() -> Value {
     let mut actions = Vec::new();
     for plugin in super::all().into_iter().filter(|plugin| plugin.enabled()) {
         let rows = crate::bridge::toolbox_rows(plugin);
-        for label in plugin.toolbox_actions.iter().map(|action| action.label).chain(rows.iter().map(|row| row.0)) {
+        for label in plugin
+            .toolbox_actions
+            .iter()
+            .map(|action| action.label)
+            .chain(rows.iter().map(|row| row.0))
+        {
             actions.push(serde_json::json!([plugin.name, label]));
         }
     }
@@ -485,7 +490,10 @@ fn run_toolbox_action(args: &Value) -> Result<Value, String> {
         .ok_or("That plugin is not enabled")?;
     if let Some(action) = plugin.toolbox_actions.iter().find(|action| Some(action.label) == label) {
         (action.run)();
-    } else if let Some(row) = crate::bridge::toolbox_rows(plugin).iter().find(|row| Some(row.0) == label) {
+    } else if let Some(row) = crate::bridge::toolbox_rows(plugin)
+        .iter()
+        .find(|row| Some(row.0) == label)
+    {
         crate::bridge::toolbox_click(plugin, row.0);
     }
     Ok(Value::Null)
@@ -679,7 +687,10 @@ fn set_external_music_state(args: &Value) -> Result<Value, String> {
 }
 
 fn random_bytes(args: &Value) -> Result<Value, String> {
-    let len = args[0].as_u64().filter(|len| (1..=1024).contains(len)).ok_or("length must be 1 to 1024")?;
+    let len = args[0]
+        .as_u64()
+        .filter(|len| (1..=1024).contains(len))
+        .ok_or("length must be 1 to 1024")?;
     let mut bytes = vec![0; len as usize];
     getrandom::fill(&mut bytes).map_err(|err| err.to_string())?;
     Ok(serde_json::json!(bytes))
@@ -708,7 +719,9 @@ pub(crate) fn list_time_zones(_: &Value) -> Result<Value, String> {
 
 pub fn register_os() {
     #[cfg(windows)]
-    register("vscodeWindowTitle", |_| Ok(super::vscode_title::title().map_or(Value::Null, Value::String)));
+    register("vscodeWindowTitle", |_| {
+        Ok(super::vscode_title::title().map_or(Value::Null, Value::String))
+    });
     #[cfg(windows)]
     register("listToolboxActions", |_| Ok(list_toolbox_actions()));
     #[cfg(windows)]
@@ -863,8 +876,13 @@ mod tests {
     #[test]
     fn magnet_links_require_a_valid_info_hash() {
         let hash = "0123456789abcdef0123456789abcdef01234567";
-        assert!(super::is_magnet_link(&format!("magnet:?xt=urn:btih:{hash}&tr=udp://example.org")));
-        assert!(super::is_magnet_link(&format!("magnet:?xt=urn:btmh:1220{}", "ab".repeat(32))));
+        assert!(super::is_magnet_link(&format!(
+            "magnet:?xt=urn:btih:{hash}&tr=udp://example.org"
+        )));
+        assert!(super::is_magnet_link(&format!(
+            "magnet:?xt=urn:btmh:1220{}",
+            "ab".repeat(32)
+        )));
         assert!(!super::is_magnet_link("magnet:?xt=urn:btih:short"));
         assert!(!super::is_magnet_link(&format!("file:?xt=urn:btih:{hash}")));
         assert!(!super::is_magnet_link(&format!("magnet:?xt=urn:btih:{hash}&dn=<bad>")));

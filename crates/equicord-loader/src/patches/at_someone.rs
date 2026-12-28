@@ -509,7 +509,9 @@ fn put_first(rows: &mut [[u8; ROW]], order: &[u64]) {
 }
 
 fn set_mention_order(args: &Json) -> Result<Json, String> {
-    let ids = args[0].as_array().ok_or("setMentionOrder expects an array of user ids")?;
+    let ids = args[0]
+        .as_array()
+        .ok_or("setMentionOrder expects an array of user ids")?;
     *ORDER.write().unwrap_or_else(|err| err.into_inner()) =
         ids.iter().filter_map(|id| id.as_str()?.parse().ok()).collect();
     Ok(Json::Bool(true))

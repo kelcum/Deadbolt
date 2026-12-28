@@ -110,7 +110,10 @@ mod tests {
         settings_model::set(enabled, true);
         settings_model::set(spotify, false);
         assert_eq!(rewrite(url), None);
-        assert_eq!(rewrite("https://t.me/example").as_deref(), Some("tg://resolve?domain=example"));
+        assert_eq!(
+            rewrite("https://t.me/example").as_deref(),
+            Some("tg://resolve?domain=example")
+        );
         settings_model::set(spotify, true);
         assert_eq!(rewrite(url).as_deref(), Some("spotify://track/abc"));
         for (key, value) in [enabled, spotify].into_iter().zip(previous) {

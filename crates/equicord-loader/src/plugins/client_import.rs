@@ -152,7 +152,10 @@ fn rename(settings: &mut Value, known: &BTreeSet<&str>) {
         };
         if plugins.get(new).is_some_and(enabled) {
             plugins.remove(&old);
-        } else if let Some(config) = plugins.remove(&old).filter(|config| enabled(config) || renamed.is_none()) {
+        } else if let Some(config) = plugins
+            .remove(&old)
+            .filter(|config| enabled(config) || renamed.is_none())
+        {
             plugins.insert(new.to_owned(), config);
         }
     }

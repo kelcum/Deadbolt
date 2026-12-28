@@ -456,10 +456,11 @@ mod native {
             .into_iter()
             .filter_map(|site| image.function_start(site))
             .filter(|&caller| {
-                modal.contains(&caller) || image
-                    .branches_of(caller, Callees::DIRECT_AND_SLOT_CALLS)
-                    .iter()
-                    .any(|&(_, target)| modal.contains(&target))
+                modal.contains(&caller)
+                    || image
+                        .branches_of(caller, Callees::DIRECT_AND_SLOT_CALLS)
+                        .iter()
+                        .any(|&(_, target)| modal.contains(&target))
             })
             .collect();
         let [profile] = profiles[..] else {

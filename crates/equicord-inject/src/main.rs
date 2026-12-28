@@ -546,8 +546,7 @@ impl Before {
 
 #[cfg(windows)]
 fn open_for_patching(exe: &std::path::Path) -> Result<std::fs::File, SetupError> {
-    open_to_write(exe)
-        .map_err(|err| SetupError::ExeNotWritable(exe.to_owned(), err))
+    open_to_write(exe).map_err(|err| SetupError::ExeNotWritable(exe.to_owned(), err))
 }
 
 #[cfg(windows)]

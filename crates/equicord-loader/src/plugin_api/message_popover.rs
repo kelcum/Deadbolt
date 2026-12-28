@@ -244,7 +244,8 @@ extern "C" fn eq_hover_bar_pre(props: *mut u8) {
     let custom_quick_reacts = buttons_in_hover_bar()
         && !crate::plugin_api::extensions::visible_matching(["message_popover"], |entry| {
             entry.owner == "MoreQuickReactions" && entry.meta["reactionEmoji"] == true
-        })[0].is_empty();
+        })[0]
+            .is_empty();
     // SAFETY: `props` is `&HoverBarProps` passed as `x0` (`rcx` or `rdi` on x86) to `MessageHoverBar::render`.
     // Verified field offsets on live binary (`0x103e59558`):
     //   +49 = show_quick_reacts, +52 = show_delete, +68 = can_add_reaction, +69 = can_edit.
@@ -254,7 +255,8 @@ extern "C" fn eq_hover_bar_pre(props: *mut u8) {
         {
             *props.add(49) = 0;
         }
-        if show_all && crate::api::settings_model::get_or("plugins.ShowAllMessageButtons.noShiftDelete", true)
+        if show_all
+            && crate::api::settings_model::get_or("plugins.ShowAllMessageButtons.noShiftDelete", true)
             && *props.add(69) != 0
         {
             *props.add(52) = 1;

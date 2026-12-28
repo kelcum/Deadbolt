@@ -38,9 +38,6 @@ mod native_accessories;
 #[path = "message_header.rs"]
 mod header;
 
-pub(crate) use native_accessories::runtime::{append_chat_buttons, append_icon, empty_box};
-#[cfg(all(windows, target_arch = "x86_64"))]
-pub(crate) use native_accessories::runtime::{gif_folder_node, prepend_gif_collections};
 #[cfg(any(
     all(target_arch = "x86_64", any(windows, target_os = "linux")),
     all(target_os = "macos", target_arch = "aarch64")
@@ -51,6 +48,9 @@ pub(crate) use native_accessories::runtime::hosts_views;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 pub(crate) use native_accessories::runtime::profile_tabs_box;
 pub(crate) use native_accessories::runtime::typing_bar_box;
+pub(crate) use native_accessories::runtime::{append_chat_buttons, append_icon, empty_box};
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use native_accessories::runtime::{gif_folder_node, prepend_gif_collections};
 
 static MESSAGE_ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ROW_THEME_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -2022,7 +2022,8 @@ fn popover_bar(g: &Gpui, entries: &[ExtensionEntry], row: RowIds) -> Div {
         style.flex_shrink(0.0);
     });
     let mut width = 0.0;
-    let is_quick_reaction = |entry: &ExtensionEntry| entry.owner == "MoreQuickReactions" && entry.meta["reactionEmoji"] == true;
+    let is_quick_reaction =
+        |entry: &ExtensionEntry| entry.owner == "MoreQuickReactions" && entry.meta["reactionEmoji"] == true;
     let (reactions, actions): (Vec<_>, Vec<_>) = entries.iter().partition(|entry| is_quick_reaction(entry));
     for entry in reactions.iter().chain(actions.iter()).copied() {
         if actions.first().is_some_and(|first| std::ptr::eq(*first, entry)) && !reactions.is_empty()
@@ -2061,9 +2062,11 @@ fn popover_bar(g: &Gpui, entries: &[ExtensionEntry], row: RowIds) -> Div {
             .and_then(|url| url.strip_prefix("https://cdn.discordapp.com/emojis/"))
             .and_then(|path| path.strip_suffix(".png"))
             .and_then(|id| id.parse::<u64>().ok())
-            .and_then(|id| super::notifications::loaded_image(&format!(
-                "https://cdn.discordapp.com/emojis/{id}.png?size=96&quality=lossless"
-            )));
+            .and_then(|id| {
+                super::notifications::loaded_image(&format!(
+                    "https://cdn.discordapp.com/emojis/{id}.png?size=96&quality=lossless"
+                ))
+            });
         let mut button = match g.valid_icon(&entry.meta) {
             None if emoji.is_some() || entry.meta["reactionEmoji"] == true => {
                 let glyph = match emoji {

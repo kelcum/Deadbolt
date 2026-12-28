@@ -190,10 +190,7 @@ pub fn current() -> String {
     }
     let channels = Value::Object(channels);
     let mut usage = format!(r#","guildAndChannelFrecency":{{"guildAndChannels":{channels}}}"#);
-    for (number, key, collection) in [
-        (6, "emojiFrecency", "emojis"),
-        (13, "emojiReactionFrecency", "emojis"),
-    ] {
+    for (number, key, collection) in [(6, "emojiFrecency", "emojis"), (13, "emojiReactionFrecency", "emojis")] {
         if !fields.iter().any(|r| r.0 == number) {
             continue;
         }

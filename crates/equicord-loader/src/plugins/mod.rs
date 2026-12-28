@@ -12,9 +12,9 @@ pub(crate) mod client_import;
 pub mod devtools;
 mod download_all_attachments;
 mod download_manager;
-mod local_files;
 #[cfg(windows)]
 pub mod equicord_toolbox;
+mod local_files;
 pub mod natives;
 pub mod notrack;
 pub mod safe_mode;

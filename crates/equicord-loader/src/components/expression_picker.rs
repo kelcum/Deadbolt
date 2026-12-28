@@ -615,26 +615,28 @@ fn root_sites(image: &Image, root: usize) -> Option<Vec<usize>> {
         return Some(sites);
     }
     let &[first, second] = &sites[..] else { return None };
-    [(first, second), (second, first)].into_iter().find_map(|(direct, wrapped)| {
-        let (wrapper, end) = image.function_bounds(wrapped)?;
-        let forwards = flow::walk_with_output(image, wrapper, end, |insn, state| {
-            if insn.at != wrapped {
-                return ControlFlow::Continue(());
-            }
-            let captured = (0..3).all(|index| {
-                state.argument(index + 1)
-                    == flow::Value::Loaded {
-                        from: Holder::Argument(2),
-                        offset: 8 * index as i64,
-                        size: 8,
-                    }
-            });
-            ControlFlow::Break(captured && state.argument(4) == flow::Value::Argument(1))
-        })?;
-        let animated = image.function_start(image.only_caller(wrapper)?)?;
-        let owner = image.function_start(image.only_caller(animated)?)?;
-        (forwards && image.function_start(direct) == Some(owner)).then(|| vec![direct, wrapped])
-    })
+    [(first, second), (second, first)]
+        .into_iter()
+        .find_map(|(direct, wrapped)| {
+            let (wrapper, end) = image.function_bounds(wrapped)?;
+            let forwards = flow::walk_with_output(image, wrapper, end, |insn, state| {
+                if insn.at != wrapped {
+                    return ControlFlow::Continue(());
+                }
+                let captured = (0..3).all(|index| {
+                    state.argument(index + 1)
+                        == flow::Value::Loaded {
+                            from: Holder::Argument(2),
+                            offset: 8 * index as i64,
+                            size: 8,
+                        }
+                });
+                ControlFlow::Break(captured && state.argument(4) == flow::Value::Argument(1))
+            })?;
+            let animated = image.function_start(image.only_caller(wrapper)?)?;
+            let owner = image.function_start(image.only_caller(animated)?)?;
+            (forwards && image.function_start(direct) == Some(owner)).then(|| vec![direct, wrapped])
+        })
 }
 
 fn locate_sticker_preview(image: &Image) -> Result<usize, String> {
@@ -1149,7 +1151,11 @@ fn collection_page(g: &Gpui, entry: &ExtensionEntry) -> Div {
         s.flex_grow(1.0);
         s.px::<1>(s.layout.min_size + 8, 0.0);
     });
-    let ink = if crate::api::styles::host_light_mode() { [0.0, 0.0, 0.12, 1.0] } else { TEXT };
+    let ink = if crate::api::styles::host_light_mode() {
+        [0.0, 0.0, 0.12, 1.0]
+    } else {
+        TEXT
+    };
     let header = g.style(g.flex(g.div()), |s| {
         s.width(1.0);
         s.px::<1>(s.layout.size + 8, 40.0);

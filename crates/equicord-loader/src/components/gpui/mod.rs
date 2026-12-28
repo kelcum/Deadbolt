@@ -3225,7 +3225,11 @@ impl Gpui {
                     style.put(style.layout.text_color + 4, [0.91f32, 0.75, 0.71, 1.0]);
                 }
             });
-            let [first, last] = if after { [hidden(words), blank] } else { [blank, hidden(words)] };
+            let [first, last] = if after {
+                [hidden(words), blank]
+            } else {
+                [blank, hidden(words)]
+            };
             let glyph = self.child(self.child(self.flex(self.div()), first), last);
             row = self.child(row, self.child(button, self.child(layer, glyph)));
         }

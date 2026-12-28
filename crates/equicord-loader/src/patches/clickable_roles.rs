@@ -182,10 +182,7 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     Ok(Targets {
         pill: unique(functions_referencing(image, b"\rprofile-role-\xc0"), "role pill")?,
         row: unique(functions_referencing(image, b"member-group-host"), "member list row")?,
-        adapters: [
-            locate_adapter(image, MESSAGE_TYPES[0])?,
-            locate_member_adapter(image)?,
-        ],
+        adapters: [locate_adapter(image, MESSAGE_TYPES[0])?, locate_member_adapter(image)?],
         listeners: locate_listeners(image)?,
         click: locate_click(image)?,
     })
@@ -746,10 +743,7 @@ mod tests {
                 "roles_adapter",
                 Some(at(locate_adapter(&image, MESSAGE_TYPES[0]).unwrap())),
             );
-            pins.pin(
-                "members_adapter",
-                Some(at(locate_member_adapter(&image).unwrap())),
-            );
+            pins.pin("members_adapter", Some(at(locate_member_adapter(&image).unwrap())));
             for (index, listener) in locate_listeners(&image).expect(variable).into_iter().enumerate() {
                 pins.pin(&format!("listeners.{index}"), Some(at(listener)));
             }

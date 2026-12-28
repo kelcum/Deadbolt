@@ -417,7 +417,9 @@ fn download_update(download: Download, redirects_left: u8) {
                 _ => set(State::Failed("Could not download the update (redirect).".into())),
             }
         }
-        Ok(response) if response.status == 200 && download.matches(&response.bytes) && is_valid_binary(&response.bytes) => {
+        Ok(response)
+            if response.status == 200 && download.matches(&response.bytes) && is_valid_binary(&response.bytes) =>
+        {
             std::thread::spawn(move || {
                 let installed = module().map_err(Cow::from).and_then(|live| {
                     replace(&live, &response.bytes).map_err(|err| format!("Could not install the update: {err}").into())

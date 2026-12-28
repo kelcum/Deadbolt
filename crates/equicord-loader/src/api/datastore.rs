@@ -449,9 +449,7 @@ pub fn del_many(store: Option<&str>, keys: &[String]) -> Result<(), String> {
 }
 
 pub fn clear(store: Option<&str>) -> Result<(), String> {
-    mutate_store(store, |map| {
-        (std::mem::take(map).into_keys().collect(), ())
-    })
+    mutate_store(store, |map| (std::mem::take(map).into_keys().collect(), ()))
 }
 
 pub fn keys(store: Option<&str>) -> Vec<String> {

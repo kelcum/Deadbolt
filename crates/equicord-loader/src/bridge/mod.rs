@@ -824,7 +824,10 @@ fn sources() -> Vec<Source> {
                 {
                     sources.push(source);
                 }
-                Ok(source) => log(&format!("plugins: userplugins/{folder} uses a taken name, {}", source.name)),
+                Ok(source) => log(&format!(
+                    "plugins: userplugins/{folder} uses a taken name, {}",
+                    source.name
+                )),
                 Err(err) => log(&format!("plugins: userplugins/{folder} could not be read: {err}")),
             }
         }
