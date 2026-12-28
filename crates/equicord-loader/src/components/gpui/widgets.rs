@@ -1,7 +1,7 @@
 use core::ffi::c_void;
 use core::mem::transmute;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -648,6 +648,13 @@ unsafe extern "C-unwind" fn on_hover_move_event(
     }
 }
 
+static HOVER_TOP: AtomicU32 = AtomicU32::new(0);
+
+/// Where the element that `attach_hover_id` last reported starts, in unzoomed pixels from the window's top.
+pub(crate) fn hover_top() -> f32 {
+    f32::from_bits(HOVER_TOP.load(Ordering::Relaxed)) / zoom()
+}
+
 unsafe extern "C-unwind" fn on_hover_id_event(
     listener: *const [usize; 3],
     event: *const [f32; 2],
@@ -673,6 +680,7 @@ unsafe extern "C-unwind" fn on_hover_id_event(
     };
     if inside {
         if current.swap(target_id, Ordering::AcqRel) != target_id {
+            HOVER_TOP.store(top.to_bits(), Ordering::Relaxed);
             on_change(target_id, true, app);
         }
     } else if current

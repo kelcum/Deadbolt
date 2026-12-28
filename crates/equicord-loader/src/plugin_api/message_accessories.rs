@@ -208,6 +208,7 @@ fn is_reactor(entry: &ExtensionEntry) -> bool {
 
 // Reactor stacks belong inside the native pills. Never fall back to a second
 // reaction bar when the native view is unavailable.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn reaction_stack(channel: u64, message: u64, emoji: &str, burst: bool) -> Option<ExtensionEntry> {
     let [entries] = super::extensions::visible_matching([ACCESSORY], is_reactor);
     let mut entry = entries.into_iter().next()?;

@@ -14,6 +14,20 @@ Deadbolt for Phoenix, Discord's native desktop client. It is a fork of [Equicord
 | Linux | Plugins, gateway events and the settings pages work. Message hooks, REST, toasts, the typing hook and devtools are not ported yet. |
 | macOS | The loader attaches. Plugins and the settings pages are not ported yet. |
 
+## Installing on Windows
+
+1. Close Discord completely, including the tray icon.
+2. Download `equicord.dll` and `equicord-inject.exe` from the [Phoenix release](https://github.com/kelcum/Deadbolt/releases/tag/phoenix-latest) into the same folder.
+3. Open PowerShell in that folder and run:
+
+```shell
+.\equicord-inject.exe --install
+```
+
+To pick a different Discord, add its folder at the end. `--uninstall` puts Discord back. Setup asks if you want the Deadbolt name and icon. New Deadbolt builds show up under **Settings > Updater**.
+
+The files are not signed, so Windows can warn about them. If Windows Defender blocks one, leave it blocked and tell us on [Discord](https://discord.gg/x4n).
+
 ## Building Deadbolt
 
 ### Dependencies
@@ -110,9 +124,7 @@ Discord is a trademark of Discord Inc. and is mentioned solely for descriptive p
 
 Client modifications are against Discord’s Terms of Service.
 
-However, Discord is pretty indifferent about them and there are no known cases of users getting banned for using client mods! So you should generally be fine if you don’t use plugins that implement abusive behaviour. But no worries, all inbuilt plugins are safe to use!
-
-Regardless, if your account is essential to you and getting disabled would be a disaster for you, you should probably not use any client mods (not exclusive to Equicord), just to be safe.
+Discord can warn, limit or disable accounts for it. If losing your account would be a disaster for you, don't use a client mod.
 
 Additionally, make sure not to post screenshots with Equicord in a server where you might get banned for it.
 
