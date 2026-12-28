@@ -57,7 +57,7 @@ definePlugin({
     start() {
         removeButton = addChatBarButton("sekai-stickers", {
             chat: "main",
-            icon: "icons/Sticker.svg",
+            icon: "icons/StarShooting.svg",
             tooltip: "Sekai Stickers",
             onClick() {
                 picker?.close();

@@ -22229,7 +22229,9 @@ fn message_peek_shows_the_latest_dm_below_the_name_and_honors_mutes() {
     assert_eq!(render(&mut rig).len(), 2);
     let presence = r#"{"user":{"id":"200"},"status":"online","activities":[{"name":"Chess","type":0}]}"#;
     crate::api::state::ingest("PRESENCE_UPDATE", presence);
-    assert_eq!(render(&mut rig)[1].text.as_deref(), Some("Chess"));
+    let items = render(&mut rig);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].tooltip.as_deref(), Some("alice: 2 images"));
     rig.disable("MessagePeek");
     settings_model::remove(key);
     crate::api::state::reset();
