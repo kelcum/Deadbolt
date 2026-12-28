@@ -22,6 +22,10 @@ static NAMEPLATE: AtomicUsize = AtomicUsize::new(0);
 static SHOP_ASSET: AtomicUsize = AtomicUsize::new(0);
 static STATUS_EMOJI: AtomicUsize = AtomicUsize::new(0);
 static NAME: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(windows, target_arch = "x86_64"))]
+static GRADIENT_TICK: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(windows, target_arch = "x86_64"))]
+static GRADIENT_LOOP: AtomicUsize = AtomicUsize::new(0);
 static GRADIENT_OFFSET: AtomicUsize = AtomicUsize::new(0);
 static MEDIA: AtomicUsize = AtomicUsize::new(0);
 static PLAY_OFFSET: AtomicUsize = AtomicUsize::new(0);
@@ -224,6 +228,130 @@ unsafe fn animate_gradient(name: *mut u8) {
         // SAFETY: the locator reads the flag's place out of the render.
         unsafe { name.add(GRADIENT_OFFSET.load(Ordering::Relaxed)).write(animated.into()) };
     }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+extern "C-unwind" fn gradient_tick(id: usize, secs: u64, nanos: u32, window: usize, cx: usize) {
+    let original: extern "C-unwind" fn(usize, u64, u32, usize, usize) =
+        unsafe { std::mem::transmute(GRADIENT_TICK.load(Ordering::Acquire)) };
+    if forced("plugins.AlwaysAnimate.roleGradients") == Some(true) {
+        let wait = crate::components::gpui::image_frames::name_beat();
+        return original(id, wait.as_secs(), wait.subsec_nanos(), window, cx);
+    }
+    original(id, secs, nanos, window, cx);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+const SIXTIETH: u32 = 1_000_000_000 / 60 + 1;
+#[cfg(all(windows, target_arch = "x86_64"))]
+const EVERY: usize = 0x20;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+extern "C" fn slow_loop(motion: *mut u8) {
+    if forced("plugins.AlwaysAnimate.roleGradients") == Some(true) {
+        let wait = crate::components::gpui::image_frames::name_beat();
+        // SAFETY: the name render built these settings on its own stack for this call, with the interval found below.
+        unsafe {
+            motion
+                .add(EVERY)
+                .cast::<[u64; 2]>()
+                .write_unaligned([wait.as_secs(), u64::from(wait.subsec_nanos())]);
+        }
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[unsafe(naked)]
+unsafe extern "C" fn gradient_loop() {
+    core::arch::naked_asm!(
+        "push rcx",
+        "push rdx",
+        "push r8",
+        "push r9",
+        "sub rsp, 0x28",
+        "mov rcx, rdx",
+        "call {slow}",
+        "add rsp, 0x28",
+        "pop r9",
+        "pop r8",
+        "pop rdx",
+        "pop rcx",
+        "jmp qword ptr [rip + {run}]",
+        slow = sym slow_loop,
+        run = sym GRADIENT_LOOP,
+    );
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[derive(Debug)]
+struct Frames {
+    tick: (usize, usize),
+    motion: (usize, usize),
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn gradient_frames(image: &Image) -> Result<Frames, String> {
+    use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, Register};
+    let (mut ticks, mut loops) = (BTreeSet::new(), BTreeSet::new());
+    let call = |code: &[Instruction], within: usize| {
+        code.iter()
+            .take(within)
+            .find(|next| next.mnemonic() == Mnemonic::Call)
+            .filter(|call| call.code() == Code::Call_rel32_64)
+            .map(|call| (call.ip() as usize, call.near_branch_target() as usize))
+    };
+    let sixty_a_second = |at: usize| {
+        image.read_uint(at + EVERY, 8) == Some(0)
+            && image.read_uint(at + EVERY + 8, 8) == Some(SIXTIETH as usize)
+            && image.read_uint(at + EVERY + 16, 4) == Some(1_000_000_001)
+    };
+    for start in functions_referencing(image, b"role-gradient") {
+        let Some((start, end)) = image.function_bounds(start) else {
+            continue;
+        };
+        let Some(bytes) = image.read(start, end - start) else {
+            continue;
+        };
+        let code: Vec<_> = Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
+            .into_iter()
+            .collect();
+        for (at, ins) in code.iter().enumerate() {
+            let after = &code[at + 1..];
+            if ins.code() == Code::Mov_r32_imm32
+                && ins.op0_register() == Register::R8D
+                && ins.immediate32() == SIXTIETH
+            {
+                ticks.extend(call(after, 3));
+            }
+            if ins.mnemonic() == Mnemonic::Lea
+                && ins.is_ip_rel_memory_operand()
+                && sixty_a_second(ins.ip_rel_memory_address() as usize)
+                && after
+                    .iter()
+                    .take(6)
+                    .any(|copy| copy.mnemonic() == Mnemonic::Movsq && copy.has_rep_prefix())
+            {
+                loops.extend(call(after, 12));
+            }
+        }
+    }
+    let only = |found: BTreeSet<(usize, usize)>, what: &str| match Vec::from_iter(found)[..] {
+        [one] => Ok(one),
+        ref found => Err(format!("{} {what}, expected 1", found.len())),
+    };
+    let tick = only(ticks, "name ticks")?;
+    let motion = only(loops, "name loops")?;
+    crate::utils::arguments::forwards(image, tick.1, 5).map_err(|refusal| refusal.describe("name frames"))?;
+    Ok(Frames { tick, motion })
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn pace_names(image: &Image) -> Result<(), String> {
+    let Frames { tick, motion } = gradient_frames(image)?;
+    GRADIENT_TICK.store(tick.1, Ordering::Release);
+    GRADIENT_LOOP.store(motion.1, Ordering::Release);
+    replace_direct_call(image, tick.0, tick.1, gradient_tick as *const () as usize, || Ok(()))?;
+    replace_direct_call(image, motion.0, motion.1, gradient_loop as *const () as usize, || Ok(()))
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -642,6 +770,11 @@ pub fn install(image: &Image) -> String {
     if let Err((_, err)) = hooked {
         return format!("always_animate: {err}");
     }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    crate::log(&match pace_names(image) {
+        Ok(()) => "always_animate: moving names paced".to_owned(),
+        Err(err) => format!("always_animate: moving names not paced, {err}"),
+    });
     HOVER_PLAYS.store(found.hover.plays, Ordering::Release);
     match replace_direct_call(
         image,
@@ -661,6 +794,15 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn locates_the_frames_moving_names_ask_for() {
+        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        println!("{:x?}", gradient_frames(&image).unwrap_or_else(|error| panic!("{error}")));
+    }
 
     #[test]
     fn locates_the_animated_images() {

@@ -289,6 +289,7 @@ pub(crate) mod tests {
     #[test]
     fn two_failed_starts_hold_the_plugins_and_a_good_one_resets_the_count() {
         let _home = Home::new("safe-mode-count");
+        settings_model::remove("plugins.CrashHandler.enabled");
         settings_model::put(FLAG, json!(true));
         begin(true, None);
         started_well();

@@ -1719,6 +1719,29 @@ pub(super) fn section_renderer(image: &Image) -> Result<usize, String> {
             |(render, _)| Ok(render),
         )
         .named("settings section renderer")
+        .or_else(|error| labelled_section_renderer(image).ok_or(error))
+}
+
+fn labelled_section_renderer(image: &Image) -> Option<usize> {
+    let labels: [&[u8]; 4] = [
+        b"accessibility-loading",
+        b"billing-loading",
+        b"family-center-loading",
+        b"overlay-loading",
+    ];
+    let mut renderers = labels
+        .into_iter()
+        .map(|label| crate::patches::locate::functions_referencing(image, label))
+        .reduce(|all, next| &all & &next)?;
+    renderers.pop_first().filter(|_| renderers.is_empty())
+}
+
+#[test]
+fn the_section_renderer_is_found_by_its_labels_too() {
+    let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
+        return;
+    };
+    assert_eq!(labelled_section_renderer(&image), section_renderer(&image).ok());
 }
 
 pub fn sidebar(image: &Image, icons: &[&str]) -> Result<Sidebar, String> {

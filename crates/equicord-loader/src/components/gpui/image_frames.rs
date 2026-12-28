@@ -13,6 +13,8 @@ use crate::utils::image::Image;
 
 const OURS: u32 = 1 << 31;
 const SEEN: Duration = Duration::from_secs(1);
+const BEAT: Duration = Duration::from_millis(66);
+const AWAY: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Pace {
@@ -27,6 +29,7 @@ static FIRE: AtomicUsize = AtomicUsize::new(0);
 thread_local! {
     static STARTED: Instant = Instant::now();
     static DRAWN: Cell<[Option<Instant>; 3]> = const { Cell::new([None; 3]) };
+    static FOCUS: Cell<Option<(Instant, bool)>> = const { Cell::new(None) };
     static WAITING: RefCell<HashMap<(u32, u32), Instant>> = RefCell::new(HashMap::new());
 }
 
@@ -44,14 +47,32 @@ pub(super) fn pace(asset: &str) -> Pace {
     }
 }
 
-fn step(drawn: [Option<Instant>; 3], now: Instant) -> Option<Duration> {
+fn beat(now: Instant) -> Duration {
+    let focused = match FOCUS.get() {
+        Some((at, focused)) if now.saturating_duration_since(at) < AWAY => focused,
+        _ => {
+            let focused = crate::patches::ctrl_q::is_discord_foreground();
+            FOCUS.set(Some((now, focused)));
+            focused
+        }
+    };
+    if focused { BEAT } else { AWAY }
+}
+
+pub(crate) fn name_beat() -> Duration {
+    beat(Instant::now())
+}
+
+fn step(drawn: [Option<Instant>; 3], now: Instant, beat: Duration) -> Duration {
     let seen = |pace: Pace| drawn[pace as usize].is_some_and(|at| now.saturating_duration_since(at) < SEEN);
+    let away = beat == AWAY;
+    let still = Duration::from_millis(if away { 100 } else { 33 });
     if seen(Pace::Native) {
-        None
-    } else if seen(Pace::Picture) {
-        Some(Duration::from_millis(33))
+        if away { still } else { Duration::from_millis(20) }
+    } else if seen(Pace::Badge) && !seen(Pace::Picture) {
+        beat
     } else {
-        seen(Pace::Badge).then_some(Duration::from_millis(60))
+        still
     }
 }
 
@@ -66,9 +87,6 @@ type Fire = extern "C-unwind" fn(*mut [u32; 2], usize, usize);
 extern "C-unwind" fn request(window: usize, low: u32, high: u32) {
     let original: Request = unsafe { std::mem::transmute(REQUEST.load(Ordering::Acquire)) };
     let now = Instant::now();
-    if step(DRAWN.get(), now).is_none() {
-        return original(window, low, high);
-    }
     let first = WAITING.with_borrow_mut(|waiting| {
         waiting.retain(|_, asked| now.saturating_duration_since(*asked) < SEEN);
         let first = !waiting.contains_key(&(low, high));
@@ -87,8 +105,13 @@ extern "C-unwind" fn fire(view: *mut [u32; 2], window: usize, app: usize) {
         let key = (low, high & !OURS);
         let now = Instant::now();
         let asked = WAITING.with_borrow(|waiting| waiting.get(&key).copied());
-        if let (Some(asked), Some(step)) = (asked, step(DRAWN.get(), now))
-            && !due(STARTED.with(|started| *started), asked, now, step)
+        if let Some(asked) = asked
+            && !due(
+                STARTED.with(|started| *started),
+                asked,
+                now,
+                step(DRAWN.get(), now, beat(now)),
+            )
         {
             let again: Request = unsafe { std::mem::transmute(REQUEST.load(Ordering::Acquire)) };
             return again(window, low, high);
@@ -185,14 +208,14 @@ mod tests {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
         let badge = [Some(at(0)), None, None];
-        assert_eq!(step([None; 3], at(5)), None);
-        assert_eq!(step(badge, at(5)), Some(Duration::from_millis(60)));
-        assert_eq!(step(badge, at(1500)), None);
-        assert_eq!(
-            step([Some(at(0)), Some(at(0)), None], at(5)),
-            Some(Duration::from_millis(33))
-        );
-        assert_eq!(step([Some(at(0)), Some(at(0)), Some(at(0))], at(5)), None);
+        let ms = Duration::from_millis;
+        assert_eq!(step([None; 3], at(5), BEAT), ms(33));
+        assert_eq!(step(badge, at(5), BEAT), BEAT);
+        assert_eq!(step(badge, at(5), AWAY), AWAY);
+        assert_eq!(step(badge, at(1500), BEAT), ms(33));
+        assert_eq!(step([Some(at(0)), Some(at(0)), None], at(5), BEAT), ms(33));
+        assert_eq!(step([Some(at(0)); 3], at(5), BEAT), ms(20));
+        assert_eq!(step([Some(at(0)); 3], at(5), AWAY), ms(100));
         let sixty = Duration::from_millis(60);
         assert!(!due(start, at(61), at(119), sixty));
         assert!(due(start, at(61), at(120), sixty));

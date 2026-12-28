@@ -3214,9 +3214,136 @@ fn code(image: &Image, start: usize, len: usize) -> Result<Vec<Instruction>, Str
         .collect())
 }
 
-fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
-    let abi = arguments::abi(image).map_err(|refusal| refusal.describe("settings section"))?;
+// Either a thunk that offsets the view and jumps to WeakEntity::clone, or the clone inlined at that offset: it
+// reads the id words and the weak pointer, skips a dangling one and stores it in the handle it returns.
+fn cloned_workspace(image: &Image, clone: usize) -> Option<(usize, bool)> {
+    let abi = arguments::abi(image).ok()?;
     let output = flow::output_register(abi);
+    let (mut index, mut field, mut thunk, mut checked, mut stored) = (0, None, false, false, false);
+    flow::walk_with_output(image, clone, clone + 0x40, |insn, state| {
+        index += 1;
+        let weak = field.map(|field| Value::Loaded {
+            from: Holder::Argument(0),
+            offset: field + 8,
+            size: 8,
+        });
+        if let Some(test) = state.test(insn) {
+            checked |= weak == Some(test.lhs) && test.rhs == Value::Constant(u64::MAX);
+        }
+        match insn.op {
+            Op::Add { src, imm, .. } if index == 1 && imm > 0 && state.value(src) == Value::Argument(0) => {
+                (field, thunk) = (Some(imm), true);
+            }
+            Op::Load { mem, size: 4, .. } if index == 1 => match state.load(mem, 0, 4) {
+                Value::Loaded {
+                    from: Holder::Argument(0),
+                    offset,
+                    size: 4,
+                } if offset > 0 => field = Some(offset),
+                _ => return ControlFlow::Break(None),
+            },
+            _ if index == 1 => return ControlFlow::Break(None),
+            Op::Jump(_) if thunk => {
+                let view = field.map(|offset| Value::Offset {
+                    from: Holder::Argument(0),
+                    offset,
+                });
+                let passed = flow::argument_registers(abi)
+                    .iter()
+                    .any(|&reg| Some(state.value(reg)) == view);
+                return ControlFlow::Break(
+                    (index == 2 && passed && state.value(output) == Value::Output).then_some(()),
+                );
+            }
+            _ if thunk => return ControlFlow::Break(None),
+            Op::Store { src, mem, size: 8, .. } => {
+                stored |= weak == Some(state.operand(src))
+                    && state.address(mem, 0)
+                        == Value::Offset {
+                            from: Holder::Output,
+                            offset: 8,
+                        };
+            }
+            Op::Return => return ControlFlow::Break((checked && stored).then_some(())),
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    })
+    .flatten()?;
+    Some((field? as usize, thunk))
+}
+
+const USER_SETTINGS: &[u8] = b"discord_desktop_app_api::nav::settings::user::view::UserSettings";
+
+fn user_settings_functions(image: &Image) -> Vec<(usize, usize)> {
+    let mut functions: Vec<(usize, usize)> = image
+        .find(USER_SETTINGS)
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .filter_map(|site| image.function_bounds(site))
+        .collect();
+    functions.sort_unstable();
+    functions.dedup();
+    functions
+}
+
+fn view_entity(image: &Image, settings: usize) -> Result<EntityRead, String> {
+    let half = |value: Value, at: usize| matches!(value, Value::Loaded { from: Holder::Argument(_), offset, size: 4 } if offset == at as i64);
+    let mut lookups = Vec::new();
+    for (start, end) in user_settings_functions(image) {
+        flow::walk_outlined::<()>(image, flow::Returns::InRegister, start, end, |insn, state| {
+            if let Op::Call(ops::Target::Direct(function)) = insn.op
+                && let Value::Offset {
+                    from: Holder::Argument(_),
+                    offset: entities,
+                } = state.argument(0)
+                && (0..ENTITY_MAP_MAX as i64).contains(&entities)
+                && half(state.argument(1), settings)
+                && half(state.argument(2), settings + 4)
+            {
+                lookups.push(EntityLookup {
+                    function,
+                    entities: entities as usize,
+                });
+            }
+            ControlFlow::Continue(())
+        });
+    }
+    let lookup = match lookups.as_slice() {
+        [first, rest @ ..] if rest.iter().all(|other| other == first) => *first,
+        found => return Err(format!("settings view lookup found {} times", found.len())),
+    };
+    let mut found = Vec::new();
+    for rows in crate::patches::locate::functions_referencing(image, b"phoenix-logs") {
+        for site in image.callers(rows) {
+            let Some((start, end)) = image.function_bounds(site) else {
+                continue;
+            };
+            let mut workspace = None;
+            flow::walk_outlined::<()>(image, flow::Returns::InRegister, start, end, |insn, state| {
+                if insn.at < site
+                    && let Op::Call(ops::Target::Direct(clone)) = insn.op
+                    && state.argument(1) == Value::Argument(1)
+                {
+                    workspace = cloned_workspace(image, clone).map(|(workspace, _)| workspace);
+                }
+                ControlFlow::Continue(())
+            });
+            found.extend(workspace.map(|workspace| (start, workspace)));
+        }
+    }
+    match found[..] {
+        [(read, workspace)] => Ok(EntityRead {
+            read,
+            workspace,
+            lookup,
+        }),
+        _ => Err(format!("settings workspace handle found {} times", found.len())),
+    }
+}
+
+fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
+    arguments::abi(image).map_err(|refusal| refusal.describe("settings section"))?;
     let resolved = |insn: &ops::Insn| {
         direct_calls(image, insn.at, insn.len, false)
             .ok()
@@ -3265,71 +3392,24 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
                 .map(|offset| offset as usize)
         })
         .ok_or("settings user view field missing")?;
-    // Either a thunk that offsets the view and jumps to WeakEntity::clone, or the clone inlined at that offset: it
-    // reads the id words and the weak pointer, skips a dangling one and stores it in the handle it returns.
-    let (read, workspace) = calls
+    let entity = calls
         .windows(2)
         .find_map(|pair| {
-            let (mut index, mut field, mut thunk, mut checked, mut stored) = (0, None, false, false, false);
-            flow::walk_with_output(image, pair[1], pair[1] + 0x40, |insn, state| {
-                index += 1;
-                let weak = field.map(|field| Value::Loaded {
-                    from: Holder::Argument(0),
-                    offset: field + 8,
-                    size: 8,
-                });
-                if let Some(test) = state.test(insn) {
-                    checked |= weak == Some(test.lhs) && test.rhs == Value::Constant(u64::MAX);
-                }
-                match insn.op {
-                    Op::Add { src, imm, .. } if index == 1 && imm > 0 && state.value(src) == Value::Argument(0) => {
-                        (field, thunk) = (Some(imm), true);
-                    }
-                    Op::Load { mem, size: 4, .. } if index == 1 => match state.load(mem, 0, 4) {
-                        Value::Loaded {
-                            from: Holder::Argument(0),
-                            offset,
-                            size: 4,
-                        } if offset > 0 => field = Some(offset),
-                        _ => return ControlFlow::Break(None),
-                    },
-                    _ if index == 1 => return ControlFlow::Break(None),
-                    Op::Jump(_) if thunk => {
-                        let view = field.map(|offset| Value::Offset {
-                            from: Holder::Argument(0),
-                            offset,
-                        });
-                        let passed = flow::argument_registers(abi)
-                            .iter()
-                            .any(|&reg| Some(state.value(reg)) == view);
-                        return ControlFlow::Break(
-                            (index == 2 && passed && state.value(output) == Value::Output).then_some(()),
-                        );
-                    }
-                    _ if thunk => return ControlFlow::Break(None),
-                    Op::Store { src, mem, size: 8, .. } => {
-                        stored |= weak == Some(state.operand(src))
-                            && state.address(mem, 0)
-                                == Value::Offset {
-                                    from: Holder::Output,
-                                    offset: 8,
-                                };
-                    }
-                    Op::Return => return ControlFlow::Break((checked && stored).then_some(())),
-                    _ => {}
-                }
-                ControlFlow::Continue(())
-            })
-            .flatten()?;
-            let field = field? as usize;
-            (!thunk || entity_lookup(image, pair[0]).is_ok()).then_some((pair[0], field))
+            let (workspace, thunk) = cloned_workspace(image, pair[1])?;
+            let lookup = entity_lookup(image, pair[0]);
+            (!thunk || lookup.is_ok()).then_some((pair[0], workspace, lookup))
         })
-        .ok_or("settings workspace handle missing")?;
-    let entity = entity_lookup(image, read).map(|lookup| EntityRead {
-        read,
-        workspace,
-        lookup,
-    });
+        .map(|(read, workspace, lookup)| {
+            lookup.map(|lookup| EntityRead {
+                read,
+                workspace,
+                lookup,
+            })
+        });
+    let entity = match entity {
+        Some(entity) => entity,
+        None => Ok(view_entity(image, settings)?),
+    };
     // update_entity takes the view's type name and its length, and a vtable.
     let updating = |function: usize, end: usize, name: Option<&[u8]>| {
         let mut found = Vec::new();
@@ -3350,18 +3430,9 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
     let mut updates = updating(start, end, None);
     // Newer builds update the view outside the section, so take the calls that pass its type name and length.
     if updates.is_empty() {
-        let name = b"discord_desktop_app_api::nav::settings::user::view::UserSettings";
-        let mut functions: Vec<(usize, usize)> = image
-            .find(name)
+        updates = user_settings_functions(image)
             .into_iter()
-            .flat_map(|at| image.lea_refs(at))
-            .filter_map(|site| image.function_bounds(site))
-            .collect();
-        functions.sort_unstable();
-        functions.dedup();
-        updates = functions
-            .into_iter()
-            .flat_map(|(start, end)| updating(start, end, Some(&name[..])))
+            .flat_map(|(start, end)| updating(start, end, Some(USER_SETTINGS)))
             .collect();
         // A few go through a wrapper that forwards to it, so keep the callee most of them use.
         let count = |target: &usize| updates.iter().filter(|other| *other == target).count();
@@ -4004,8 +4075,13 @@ pub fn remember_workspace(view: *const u8, app: *mut c_void) {
         if entity.cast::<u32>().read_unaligned() == 0 {
             return;
         }
-        let read: extern "C" fn(*const u8, *mut c_void) -> *const u8 = transmute(entity_read.read);
-        let handle = read(entity, app).add(entity_read.workspace);
+        let lookup: extern "C" fn(usize, u32, u32) -> *const u8 = transmute(entity_read.lookup.function);
+        let [low, high] = entity.cast::<[u32; 2]>().read_unaligned();
+        let user = lookup(app as usize + entity_read.lookup.entities, low, high);
+        if user.is_null() {
+            return;
+        }
+        let handle = user.add(entity_read.workspace);
         WORKSPACE.store(handle.cast::<u64>().read_unaligned(), Ordering::Relaxed);
         *WEAK.lock().unwrap_or_else(|err| err.into_inner()) = handle.cast::<[u8; 0x20]>().read_unaligned();
     }

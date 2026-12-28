@@ -4,7 +4,7 @@
 ))]
 mod badge_directory;
 #[cfg(all(windows, target_arch = "x86_64"))]
-mod image_frames;
+pub(crate) mod image_frames;
 mod intern;
 pub(crate) mod locate;
 pub(crate) mod menu_label;
