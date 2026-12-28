@@ -1767,7 +1767,7 @@ mod tests {
                     .iter()
                     .all(|&byte| byte == 0x5a)
             );
-            let copied = bytes.iter().filter(|&&byte| byte == 0x5a).count();
+            let copied = bytes[0x40..].iter().filter(|&&byte| byte == 0x5a).count();
             assert_eq!(
                 copied,
                 layout.base_theme - layout.saturation + layout.flags.map_or(0, |_| 8)
