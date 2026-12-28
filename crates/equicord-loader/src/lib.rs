@@ -118,6 +118,7 @@ fn save_active_answers(host: &Image) -> Option<String> {
 
 fn on_attach() {
     let attach_started = Instant::now();
+    plugins::safe_mode::boot();
     let host = Image::host();
     if let Some(build) = host.as_ref().and_then(|image| image.build().ok())
         && let Some((_, id)) = build.split_once('-')

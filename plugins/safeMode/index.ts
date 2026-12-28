@@ -1,20 +1,15 @@
-import { plugins, isPluginEnabled, isPluginRequired, startPlugin, stopPlugin } from "@api/PluginManager";
 import { DeadboltDevs } from "@utils/constants";
-import { relaunch, showToast } from "@utils/native";
+import { enterSafeMode, leaveSafeMode, relaunch, safeMode, showToast } from "@utils/native";
 import definePlugin from "@utils/types";
-
-const KEY = "disabled";
-const CORE = new Set(["SafeMode", "NoTrack", "Settings"]);
 
 let modal: Equicord.CustomModalHandle | undefined;
 let selected = "";
 let query = "";
 let confirm = "";
 
-const saved = () => equicord.storage.get<string[] | null>(KEY, null);
-
 function panel(): Equicord.UiNode {
-    const disabled = saved();
+    const state = safeMode?.();
+    const disabled = state?.active ? state.plugins : null;
     const note: Equicord.UiNode = { type: "text", text: disabled ? "Only recovery and core plugins are running." : "Manually enter safe mode before troubleshooting a broken plugin.", color: "muted" };
     if (!disabled) return {
         type: "stack",
@@ -42,17 +37,14 @@ function enter() {
         body: "Restart Discord with only its core recovery plugins? Plugin settings are preserved. You can select a suspected plugin to disable before restarting normally.",
         confirmText: "Enter safe mode",
         onConfirm() {
-            const names = Object.keys(plugins).filter(name => !CORE.has(name) && !isPluginRequired(name) && isPluginEnabled(name));
-            equicord.storage.set(KEY, names);
-            for (const name of names) stopPlugin(name);
+            enterSafeMode?.();
             relaunch ? relaunch() : showToast?.("Restart Discord to finish entering safe mode.");
         },
     });
 }
 
 function leave(skip: string) {
-    for (const name of saved() ?? []) if (name !== skip && name in plugins) startPlugin(name);
-    equicord.storage.delete(KEY);
+    leaveSafeMode?.(skip);
     modal?.close();
     relaunch ? relaunch() : showToast?.("Restart Discord to finish leaving safe mode.");
 }
@@ -71,7 +63,8 @@ function onAction(action: string, value = "") {
 }
 
 function openRecovery() {
-    selected = query = confirm = "";
+    selected = safeMode?.().suspect ?? "";
+    query = confirm = "";
     modal = equicord.ui.modals.open({ title: "Safe mode recovery", body: panel(), onAction });
 }
 

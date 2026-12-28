@@ -973,15 +973,6 @@
         const match = /^\s*\/(\S+)(?:\s+([\s\S]*))?$/.exec(message?.content ?? "");
         const command = match && registeredCommands.get(match[1].toLowerCase());
         if (!command) return message;
-        // Phoenix keeps the cancelled send as a failed message under its nonce.
-        const cancel = () => {
-            if (message.nonce) {
-                try {
-                    dispatchLocal("MESSAGE_DELETE", { id: message.nonce, channel_id: message.channelId });
-                } catch { }
-            }
-            return false;
-        };
         const native = JSON.parse(host.takeCommandArgs(message.content) ?? "null");
         const run = () => runCommand(command, message, (match[2] ?? "").trim(), native);
         if (command.inputType === ApplicationCommandInputType.BUILT_IN && !command.predicate) {
@@ -992,21 +983,21 @@
                     commandFailed(command, message.channelId, error);
                 }
             }, 0);
-            return cancel();
+            return false;
         }
         let result;
         try {
             result = run();
         } catch (error) {
             commandFailed(command, message.channelId, error);
-            return cancel();
+            return false;
         }
         if (typeof result?.then === "function") {
             result.then(
                 resolved => commandResult(command, message, resolved),
                 error => commandFailed(command, message.channelId, error),
             );
-            return cancel();
+            return false;
         }
         if (result?.cancel === false) return message;
         if (typeof result?.content === "string" && command.inputType !== ApplicationCommandInputType.BUILT_IN) {
@@ -1014,7 +1005,7 @@
             return message;
         }
         commandResult(command, message, result);
-        return cancel();
+        return false;
     };
 
     const registerCommand = command => {

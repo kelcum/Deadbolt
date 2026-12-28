@@ -202,6 +202,8 @@ pub(crate) const LOCAL_QUEUE: usize = 64;
 
 enum LocalEvent {
     Gateway(&'static str, String),
+    // Plugins do not see it.
+    Direct(&'static str, String),
     MessagePatch {
         channel_id: String,
         message_id: String,
@@ -214,6 +216,7 @@ enum LocalEvent {
 pub(crate) struct LocalFrame {
     pub(crate) bytes: Vec<u8>,
     pub(crate) updated_message: Option<LocalMessageUpdate>,
+    pub(crate) direct: bool,
 }
 
 pub(crate) struct LocalMessageUpdate {
@@ -250,6 +253,12 @@ pub fn dispatch_local(event: &str, data: &str) -> Result<(), String> {
         return Err("the data must be a JSON object".to_owned());
     }
     enqueue_local_event(LocalEvent::Gateway(event, data.to_owned()))
+}
+
+/// Takes a message out of the chat without telling any plugin, so a logger does not keep it.
+pub fn remove_message(channel_id: u64, message_id: u64) -> Result<(), String> {
+    let data = serde_json::json!({ "id": message_id.to_string(), "channel_id": channel_id.to_string() });
+    enqueue_local_event(LocalEvent::Direct("MESSAGE_DELETE", data.to_string()))
 }
 
 fn enqueue_local_event(event: LocalEvent) -> Result<(), String> {
@@ -333,8 +342,9 @@ pub(crate) fn next_local_frame() -> Option<LocalFrame> {
         LOCAL_PENDING.store(!local.is_empty(), Ordering::Release);
         event?
     };
+    let direct = matches!(event, LocalEvent::Direct(..));
     let (event, data, updated_message) = match event {
-        LocalEvent::Gateway(event, data) => (event, data, None),
+        LocalEvent::Gateway(event, data) | LocalEvent::Direct(event, data) => (event, data, None),
         LocalEvent::MessagePatch {
             channel_id,
             message_id,
@@ -361,6 +371,7 @@ pub(crate) fn next_local_frame() -> Option<LocalFrame> {
     Some(LocalFrame {
         bytes: format!(r#"{{"op":0,"s":null,"t":"{event}","d":{data}}}"#).into_bytes(),
         updated_message,
+        direct,
     })
 }
 

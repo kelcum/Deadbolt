@@ -17,6 +17,7 @@ mod local_files;
 pub mod equicord_toolbox;
 pub mod natives;
 pub mod notrack;
+pub mod safe_mode;
 pub mod settings;
 pub(crate) mod user_plugins;
 #[cfg(windows)]
@@ -85,6 +86,10 @@ impl Plugin {
         enabled_key(self.name)
     }
 
+    pub fn on_by_default(&self) -> bool {
+        self.enabled_by_default && !safe_mode::holds(self.name)
+    }
+
     pub fn enabled(&self) -> bool {
         is_enabled(self.name, self.required, self.enabled_by_default)
     }
@@ -105,7 +110,7 @@ pub fn is_enabled(name: &str, required: bool, enabled_by_default: bool) -> bool 
     required
         || resolve_enabled(
             false,
-            enabled_by_default,
+            enabled_by_default && !safe_mode::holds(name),
             settings_model::value(&enabled_key(name)).as_ref(),
         )
 }
@@ -155,7 +160,10 @@ pub fn all() -> Vec<&'static Plugin> {
 pub fn setting_keys() -> Vec<(String, Literal)> {
     let mut keys = Vec::new();
     for plugin in all() {
-        keys.push((plugin.key(), Literal::Bool(plugin.enabled())));
+        let key = plugin.key();
+        let saved = crate::api::settings_model::saved(&key);
+        let on = resolve_enabled(plugin.required, plugin.enabled_by_default, saved.as_ref());
+        keys.push((key, Literal::Bool(on)));
         keys.extend(
             plugin
                 .settings
@@ -169,6 +177,7 @@ pub fn setting_keys() -> Vec<(String, Literal)> {
 
 pub fn register_native() {
     natives::register_os();
+    safe_mode::register();
     crate::api::settings_model::on_change(header_bar_setting_changed);
     crate::api::settings_model::on_change(crate::plugin_api::extensions::on_setting_changed);
     register(&notrack::PLUGIN);

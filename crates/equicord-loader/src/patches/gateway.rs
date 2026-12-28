@@ -152,8 +152,11 @@ fn local(session: *mut u8, now: u64, events: *mut u8) {
         return;
     }
     for _ in 0..gateway::LOCAL_QUEUE {
-        let Some(gateway::LocalFrame { bytes, updated_message }) =
-            catch_unwind(gateway::next_local_frame).ok().flatten()
+        let Some(gateway::LocalFrame {
+            bytes,
+            updated_message,
+            direct,
+        }) = catch_unwind(gateway::next_local_frame).ok().flatten()
         else {
             break;
         };
@@ -162,7 +165,7 @@ fn local(session: *mut u8, now: u64, events: *mut u8) {
         // The wire size and flag the slice wrappers pass for a frame read off the socket.
         let wire = [0, 0, 0, bytes.len(), 1];
         let out = scratch.as_mut_ptr().cast();
-        if updated_message.is_some() {
+        if direct || updated_message.is_some() {
             // The updater already changed the plugin cache. Deliver only to Phoenix.
             // SAFETY: the trampoline was set before the frame and session tick detours were installed.
             let original: Handle = unsafe { std::mem::transmute(TRAMPOLINE.load(Ordering::Acquire)) };
