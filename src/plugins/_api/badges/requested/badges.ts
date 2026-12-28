@@ -23,6 +23,7 @@ import img_7ba5be8fd879e304 from "file://7ba5be8fd879e304.gif?base64";
 import img_7bc3b700ec18e4b6 from "file://7bc3b700ec18e4b6.png?base64";
 import img_7cfe6d4d03e987b0 from "file://7cfe6d4d03e987b0.webp?base64";
 import img_8a1b71709664c8bd from "file://8a1b71709664c8bd.png?base64";
+import img_9cac210adba83089 from "file://9cac210adba83089.gif?base64";
 import img_9f947d83963d1a8b from "file://9f947d83963d1a8b.jpg?base64";
 import img_13dfcbf5f6640ac6 from "file://13dfcbf5f6640ac6.png?base64";
 import img_17b954e0cb2b20b8 from "file://17b954e0cb2b20b8.jpg?base64";
@@ -485,5 +486,12 @@ export const requestedBadges: RequestedBadgeEntry[] = [
         name: "Fallen",
         image: `data:image/gif;base64,${img_5e4a463947a795bd}`,
         design: { shape: "none", background: "gradient", colors: [0xe6f2ff, 0x7184be], effects: [], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "9cac210adba83089",
+        users: ["195516525631897600"],
+        name: "Venom",
+        image: `data:image/gif;base64,${img_9cac210adba83089}`,
+        design: { shape: "none", background: "gradient", colors: [0xacffda, 0x16846c], effects: [], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
     },
 ];
