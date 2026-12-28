@@ -85,10 +85,26 @@ jobs:
                   GH_REPO: ${{ github.repository }}
               run: |
                   test -f libs/equicord.dll && test -f libs/equicord-inject.exe
+                  cat > notes.md <<EOF
+                  Deadbolt for Discord Phoenix, Discord's new native desktop app. It's an early version, so expect a few rough edges.
+
+                  **Install on Windows**
+                  1. Quit Discord, including the tray icon.
+                  2. Download \`equicord.dll\` and \`equicord-inject.exe\` from this page into the same folder.
+                  3. Open PowerShell in that folder and run \`.\\equicord-inject.exe --install\`.
+
+                  \`.\\equicord-inject.exe --uninstall\` puts Discord back. New builds show up in Discord under **Settings > Updater**.
+
+                  **Coming from normal Deadbolt?** Your plugins, themes and QuickCSS can come along. Deadbolt offers it on the first start, or press **Transfer from normal Deadbolt** on the Plugins page.
+
+                  The files aren't signed, so Windows can warn about them. If Windows Defender blocks one, leave it blocked and tell us on [Discord](https://discord.gg/x4n).
+
+                  Built from $GITHUB_SHA
+                  EOF
                   if gh release view phoenix-latest > /dev/null 2>&1; then
                       gh api -X PATCH "repos/$GH_REPO/git/refs/tags/phoenix-latest" -f sha="$GITHUB_SHA" -F force=true > /dev/null
                       gh release upload phoenix-latest libs/* --clobber
-                      gh release edit phoenix-latest --notes "Built from $GITHUB_SHA"
+                      gh release edit phoenix-latest --notes-file notes.md
                   else
-                      gh release create phoenix-latest libs/* --target "$GITHUB_SHA" --title "Deadbolt for Discord Phoenix" --notes "Built from $GITHUB_SHA" --prerelease
+                      gh release create phoenix-latest libs/* --target "$GITHUB_SHA" --title "Deadbolt for Discord Phoenix" --notes-file notes.md --prerelease
                   fi
