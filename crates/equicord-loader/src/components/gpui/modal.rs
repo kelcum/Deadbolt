@@ -1931,7 +1931,7 @@ fn prepare_profile(image: &Image, api: usize) -> Result<Profile, String> {
             let start = image.function_start(site)?;
             direct_calls(image, start, site - start, false).ok()
         })
-        .flat_map(|calls| calls.into_iter().rev().take(4))
+        .flat_map(|calls| calls.into_iter().rev().take(12))
         .collect();
     cards.sort_unstable();
     cards.dedup();
