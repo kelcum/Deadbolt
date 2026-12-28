@@ -67,7 +67,7 @@ pub(super) fn locate(image: &Image, basics: &Basics) -> Result<StyleResolver, &'
         .ok_or("GPUI computed style resolver or refinement unavailable")
 }
 
-pub(super) fn x64_function(image: &Image, address: usize) -> Option<Vec<Instruction>> {
+pub(crate) fn x64_function(image: &Image, address: usize) -> Option<Vec<Instruction>> {
     let (start, end) = image.function_bounds(address)?;
     if start != address {
         return None;
