@@ -252,10 +252,12 @@ pub(super) fn run(args: &Value) -> Result<Value, String> {
             }
             count += 1;
             on += usize::from(is_on);
+            let keep_on =
+                !is_on && settings_model::value(&format!("plugins.{name}.enabled")) == Some(Value::Bool(true));
             keys.extend(
                 config
                     .keys()
-                    .filter(|key| !key.contains('.'))
+                    .filter(|key| !key.contains('.') && !(keep_on && *key == "enabled"))
                     .map(|key| (format!("plugins.{name}.{key}"), Literal::Custom("null"))),
             );
         }

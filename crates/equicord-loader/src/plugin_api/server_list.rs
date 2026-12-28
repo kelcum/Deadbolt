@@ -1229,7 +1229,7 @@ extern "C-unwind" fn guild_detour(
             usize,
             usize,
             usize,
-            #[cfg(all(windows, target_arch = "x86_64"))] usize,
+            usize,
         ) -> GuildTile = std::mem::transmute(GUILD_TRAMP.load(Ordering::Acquire));
         original(
             rail,
