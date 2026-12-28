@@ -16,6 +16,16 @@ unsafe extern "system" {
     fn PostThreadMessageW(thread: u32, message: u32, wparam: usize, lparam: isize) -> i32;
 }
 
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn is_discord_foreground() -> bool {
+    let mut pid = 0u32;
+    // SAFETY: GetForegroundWindow may return null; GetWindowThreadProcessId tolerates it.
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
+        pid == GetCurrentProcessId()
+    }
+}
+
 // Quits the same way the relaunch button does: WM_QUIT to Phoenix's UI thread.
 pub fn install() {
     const WM_QUIT: u32 = 0x0012;
