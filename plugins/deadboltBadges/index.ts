@@ -224,27 +224,29 @@ const settings = definePluginSettings({
                 type: "stack",
                 gap: 8,
                 children: [
-                    { type: "heading", title: "Your badges", description: "Hiding a Deadbolt badge hides it from everyone on Deadbolt. The order, and hiding any other badge, only change what you see." },
+                    { type: "text", size: 14, color: "muted", text: "Hiding a Deadbolt badge hides it from everyone on Deadbolt. The order, and hiding any other badge, only change what you see." },
                     ...badges.map((badge, index): Equicord.UiNode => {
                         const everyone = badge.infoLabel === "Deadbolt";
                         const off = everyone ? hiddenOf(myId()!).includes(badge.id) : hiddenHere.includes(badge.id);
                         return {
                             type: "row",
                             gap: 8,
-                            align: "center",
                             children: [
-                                { type: "image", src: badge.iconSrc!, animated: badge.iconSrc!.endsWith(".gif"), size: 28, radius: 0 },
+                                { type: "image", src: badge.iconSrc!, size: 28, radius: 0 },
                                 {
                                     type: "stack",
+                                    gap: 4,
                                     flexGrow: 1,
                                     children: [
                                         { type: "text", text: badge.name ?? badge.description ?? "Badge", weight: 500, color: off ? "muted" : undefined },
                                         { type: "text", size: 12, color: "muted", text: off ? "Hidden" : everyone ? "Showing to everyone on Deadbolt" : "Showing" },
+                                        { type: "row", gap: 8, children: [
+                                            { type: "button", id: `up-${badge.id}`, label: "Move up", icon: "icons/ChevronSmallUp.svg", size: "small", variant: "secondary", disabled: !index, action: `up|${badge.id}` },
+                                            { type: "button", id: `down-${badge.id}`, label: "Move down", icon: "icons/ChevronSmallDown.svg", size: "small", variant: "secondary", disabled: index === badges.length - 1, action: `down|${badge.id}` },
+                                            { type: "button", id: `toggle-${badge.id}`, label: off ? "Show" : "Hide", size: "small", variant: "secondary", disabled: saving === badge.id, action: `toggle|${badge.id}` },
+                                        ] },
                                     ],
                                 },
-                                { type: "button", id: `up-${badge.id}`, label: "Move up", icon: "icons/ChevronSmallUp.svg", size: "small", variant: "secondary", disabled: !index, action: `up|${badge.id}` },
-                                { type: "button", id: `down-${badge.id}`, label: "Move down", icon: "icons/ChevronSmallDown.svg", size: "small", variant: "secondary", disabled: index === badges.length - 1, action: `down|${badge.id}` },
-                                { type: "button", id: `toggle-${badge.id}`, label: off ? "Show" : "Hide", size: "small", variant: "secondary", disabled: saving === badge.id, action: `toggle|${badge.id}` },
                             ],
                         };
                     }),

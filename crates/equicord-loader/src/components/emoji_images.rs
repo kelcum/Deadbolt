@@ -60,10 +60,12 @@ fn pictures() -> std::sync::MutexGuard<'static, Pictures> {
     PICTURES.lock().unwrap_or_else(|err| err.into_inner())
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn number(code: &str) -> Option<u16> {
     let source = SOURCE.read().unwrap_or_else(|err| err.into_inner()).clone()?;
     if let Some(&number) = pictures().known.get(&bare(code)) {
@@ -81,6 +83,7 @@ pub fn number(code: &str) -> Option<u16> {
     None
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn pixels(number: u16) -> Option<Arc<RgbaImage>> {
     let file = {
         let pictures = pictures();

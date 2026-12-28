@@ -1034,7 +1034,7 @@ fn apply(state: &mut ClientState, event: &str, data: &Value, live: bool) {
                 .take(128)
                 .map(|line| line.chars().take(512).collect())
                 .collect();
-            state.read_states.ready(&data);
+            state.read_states.ready(data);
             state.users.clear();
             state.user_order.clear();
             state.guilds.clear();
@@ -1111,7 +1111,7 @@ fn apply(state: &mut ClientState, event: &str, data: &Value, live: bool) {
                     let me = state
                         .me_id
                         .as_deref()
-                        .and_then(|me_id| ready_self_member(&data, index, me_id));
+                        .and_then(|me_id| ready_self_member(data, index, me_id));
                     record_guild(state, g, me);
                 }
             }
@@ -1236,8 +1236,8 @@ fn apply(state: &mut ClientState, event: &str, data: &Value, live: bool) {
                 }
                 state.me_id = Some(id.to_owned());
             }
-            state.me = Some(compact(&data));
-            record_user(state, &data);
+            state.me = Some(compact(data));
+            record_user(state, data);
         }
         "SESSIONS_REPLACE" => {
             if let Some(first) = data.as_array().and_then(|arr| arr.first()) {
@@ -1249,8 +1249,8 @@ fn apply(state: &mut ClientState, event: &str, data: &Value, live: bool) {
                 }
             }
         }
-        "USER_GUILD_SETTINGS_UPDATE" => record_guild_settings(state, &data),
-        "GUILD_CREATE" | "GUILD_UPDATE" => record_guild(state, &data, None),
+        "USER_GUILD_SETTINGS_UPDATE" => record_guild_settings(state, data),
+        "GUILD_CREATE" | "GUILD_UPDATE" => record_guild(state, data, None),
         "GUILD_DELETE" => {
             if let Some(id) = data.get("id").and_then(Value::as_str) {
                 state.read_states.remove_guild(id);
@@ -1283,10 +1283,10 @@ fn apply(state: &mut ClientState, event: &str, data: &Value, live: bool) {
             }
         }
         "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => {
-            record_channel(state, &data, None);
+            record_channel(state, data, None);
             if event == "THREAD_CREATE" {
                 let own = state.me_id.is_some() && state.me_id.as_deref() == data["owner_id"].as_str();
-                state.read_states.thread_created(&data, own);
+                state.read_states.thread_created(data, own);
             }
             if let (Some(cid), Some(gid)) = (
                 data.get("id").and_then(Value::as_str),
@@ -1329,7 +1329,7 @@ fn apply(state: &mut ClientState, event: &str, data: &Value, live: bool) {
                     record_user(state, u);
                 }
                 let kind = data.get("type").and_then(Value::as_u64);
-                state.relationships.insert(id.to_owned(), (kind, compact(&data)));
+                state.relationships.insert(id.to_owned(), (kind, compact(data)));
             }
         }
         "RELATIONSHIP_REMOVE" => {
@@ -1337,8 +1337,8 @@ fn apply(state: &mut ClientState, event: &str, data: &Value, live: bool) {
                 state.relationships.remove(id);
             }
         }
-        "VOICE_STATE_UPDATE" => record_voice_state(state, &data, None),
-        "PRESENCE_UPDATE" => record_presence(state, &data),
+        "VOICE_STATE_UPDATE" => record_voice_state(state, data, None),
+        "PRESENCE_UPDATE" => record_presence(state, data),
         "GUILD_MEMBER_LIST_UPDATE" => {
             for op in data["ops"].as_array().into_iter().flatten() {
                 for item in op["items"].as_array().into_iter().flatten().chain(op.get("item")) {
@@ -1355,7 +1355,7 @@ fn apply(state: &mut ClientState, event: &str, data: &Value, live: bool) {
             for thread in data["threads"].as_array().into_iter().flatten() {
                 record_channel(state, thread, guild);
             }
-            state.read_states.sync_threads(&data);
+            state.read_states.sync_threads(data);
         }
         "THREAD_MEMBER_UPDATE" => state.read_states.joined_thread(&data["id"], true),
         "CHANNEL_UNREAD_UPDATE" | "PASSIVE_UPDATE_V1" | "PASSIVE_UPDATE_V2" => {
@@ -1391,8 +1391,8 @@ fn apply(state: &mut ClientState, event: &str, data: &Value, live: bool) {
             let own = state.me_id.is_some() && state.me_id.as_deref() == data["author"]["id"].as_str();
             state
                 .read_states
-                .message(&data, own && data["type"].as_u64() != Some(46));
-            record_message(state, &data);
+                .message(data, own && data["type"].as_u64() != Some(46));
+            record_message(state, data);
             if data["flags"].as_u64().unwrap_or(0) & 64 == 0 {
                 advance_last_message(state, &data["channel_id"], &data["id"]);
             }
@@ -1404,7 +1404,7 @@ fn apply(state: &mut ClientState, event: &str, data: &Value, live: bool) {
             let own = state.me_id.as_deref().is_some_and(|me| data["user_id"] == me);
             if let Some(cached) = state.message_mut(ch, id)
                 && let Ok(mut message) = serde_json::from_str::<Value>(&cached.json)
-                && apply_reaction(event, &data, &mut message, own)
+                && apply_reaction(event, data, &mut message, own)
             {
                 cached.set(&message);
                 if crate::plugin_api::message_accessories::invalidate(ch, id) {
@@ -1412,7 +1412,7 @@ fn apply(state: &mut ClientState, event: &str, data: &Value, live: bool) {
                 }
             }
         }
-        "MESSAGE_ACK" => state.read_states.ack(&data),
+        "MESSAGE_ACK" => state.read_states.ack(data),
         "MESSAGE_UPDATE" => {
             if let (Some(ch), Some(id)) = (
                 data.get("channel_id").and_then(Value::as_str),
@@ -1432,7 +1432,7 @@ fn apply(state: &mut ClientState, event: &str, data: &Value, live: bool) {
                     reconcile_historical_message_fields(id, fields);
                 }
                 crate::api::gateway::supersede_message_patch(ch, id, data.as_object());
-                let cleared = clear_rendered_message_fields(id, &data);
+                let cleared = clear_rendered_message_fields(id, data);
                 if crate::plugin_api::message_accessories::invalidate(ch, id) || cleared {
                     crate::plugin_api::message_decorations::request_redraw();
                 }

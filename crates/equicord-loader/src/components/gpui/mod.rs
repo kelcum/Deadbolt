@@ -180,6 +180,7 @@ pub(crate) use scroll_offset::ScrollOffset;
 #[cfg(windows)]
 pub(crate) use widgets::MENU_SURFACE;
 pub(crate) use widgets::MenuMark;
+pub(crate) use widgets::hover_top;
 pub use widgets::{Choice, LAST_PRESS, slider_value};
 
 #[repr(C, align(8))]
