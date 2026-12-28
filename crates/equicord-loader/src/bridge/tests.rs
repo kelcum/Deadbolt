@@ -27039,6 +27039,8 @@ fn deadbolt_team_badges_come_before_custom_badges_and_hidden_ones_stay_hidden() 
     rig.pump();
     let entries = render();
     let icons = entries[0].meta["node"]["children"].as_array().unwrap();
+    assert_eq!(icons[0]["action"], format!("badge:{user}:deadbolt_creator_badge"));
+    let icons: Vec<_> = icons.iter().map(|row| &row["children"][0]).collect();
     let tips: Vec<_> = icons.iter().map(|node| node["tooltip"].as_str().unwrap()).collect();
     assert_eq!(
         tips,
@@ -27052,6 +27054,37 @@ fn deadbolt_team_badges_come_before_custom_badges_and_hidden_ones_stay_hidden() 
         icons[0]["tooltipColors"],
         json!(["#e9eef4", "#a7b1bd", "#ffffff", "#c3ccd6"])
     );
+
+    let opened = || crate::components::plugin_modal::OPENED.lock().unwrap().last().unwrap().to_string();
+    let press = |rig: &mut Rig, action: String| {
+        rig.after(
+            "equicord:extension-click",
+            &json!({ "slot": slot, "owner": "DeadboltBadgesInChat", "id": "DeadboltBadgesInChat", "action": action })
+                .to_string(),
+        );
+        rig.pump();
+    };
+    press(&mut rig, format!("badge:{user}:deadbolt_creator_badge"));
+    assert!(opened().contains("Forged September 23, 2026"), "{}", opened());
+    let zot = "1531412914005606513";
+    rig.after("equicord:badges", &json!({ "userId": zot, "guildId": "" }).to_string());
+    let contributor = crate::plugin_api::badges::for_profile(zot, "")
+        .into_iter()
+        .find(|badge| badge.text("id") == Some("deadbolt_contributor_badge"))
+        .unwrap();
+    press(&mut rig, format!("badge:{zot}:deadbolt_contributor_badge"));
+    assert!(opened().contains("plugin_card") || opened().contains("has not made any plugins"), "{}", opened());
+    press(&mut rig, format!("badge:{user}:deadbolt_creator_badge"));
+    let crate::plugin_api::badges::Source::Plugin { key, index, .. } = contributor.source else {
+        panic!("the contributor badge is not a plugin badge");
+    };
+    rig.after(
+        "equicord:badge-click",
+        &json!({ "owner": "DeadboltBadges", "key": key, "index": index, "userId": zot, "guildId": "", "context": false })
+            .to_string(),
+    );
+    rig.pump();
+    assert!(!opened().contains("Forged"), "{}", opened());
 
     crate::api::state::ingest("READY", &json!({ "user": { "id": user, "username": "k3" } }).to_string());
     let order = || -> Vec<String> {

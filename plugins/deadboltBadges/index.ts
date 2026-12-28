@@ -7,6 +7,7 @@ import { DeadboltDevs } from "@utils/constants";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
+import { closeBadge, openBadge } from "../shared/badgeDetails";
 import { BADGE_CACHE_KEY, type CustomBadge } from "../shared/customBadges";
 
 const API = "https://api.xan.gripe/v1/badges";
@@ -333,7 +334,9 @@ definePlugin({
         {
             id: "deadbolt_badges",
             position: BadgePosition.START,
-            getBadges: ({ userId }) => deadboltBadgesOf(userId).filter(badge => !hiddenOf(userId).includes(badge.id)),
+            getBadges: ({ userId }) => deadboltBadgesOf(userId)
+                .filter(badge => !hiddenOf(userId).includes(badge.id))
+                .map(badge => ({ ...badge, onClick: () => openBadge(userId, badge) })),
         },
     ],
     async start() {
@@ -345,5 +348,6 @@ definePlugin({
     },
     stop() {
         clearInterval(timer);
+        closeBadge();
     },
 });
