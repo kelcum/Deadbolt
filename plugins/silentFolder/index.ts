@@ -123,7 +123,7 @@ function renderFolders(): Equicord.UiNode {
             },
             ...folders.map(({ id, name, guildIds }) => ({
                 type: "checkbox" as const,
-                label: `${name} (${guildIds.length} server${guildIds.length === 1 ? "" : "s"})`,
+                label: `${name || "Unnamed folder"} (${guildIds.length} server${guildIds.length === 1 ? "" : "s"})`,
                 value: selected.includes(id),
                 action: `toggle:${id}`,
             })),
