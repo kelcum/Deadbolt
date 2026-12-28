@@ -129,6 +129,7 @@ enum HostedContent {
     ))]
     Nickname(Vec<crate::plugin_api::nickname_icons::Icon>),
     Popover(Vec<ExtensionEntry>, RowIds),
+    ChatButtons(Vec<ExtensionEntry>),
     #[cfg(all(windows, target_arch = "x86_64"))]
     GifCollections(Option<usize>),
 }
@@ -250,6 +251,10 @@ unsafe extern "C-unwind" fn eq_accessory_render(
         }
         HostedContent::Popover(entries, row) => {
             g.into_any(popover_bar(&g, entries, *row), out.cast());
+            return out;
+        }
+        HostedContent::ChatButtons(entries) => {
+            g.into_any(crate::plugin_api::chat_buttons::hosted_actions(&g, entries), out.cast());
             return out;
         }
         HostedContent::Decorations(decorations) => {
@@ -421,6 +426,18 @@ pub(crate) fn hosts_views() -> bool {
 
 pub(crate) fn append_popover_buttons(node: usize, entries: Vec<ExtensionEntry>, row: RowIds) -> usize {
     append_view(node, HostedContent::Popover(entries, row))
+}
+
+pub(crate) fn append_chat_buttons(node: usize, entries: Vec<ExtensionEntry>) -> usize {
+    if entries.is_empty() {
+        return node;
+    }
+    append_view(node, HostedContent::ChatButtons(entries))
+}
+
+pub(crate) fn empty_box() -> Option<usize> {
+    // SAFETY: the native constructor creates an owned Leyline box.
+    TARGETS.get().map(|targets| unsafe { (targets.empty_box)() })
 }
 
 pub(crate) fn decorations_box(decorations: HeaderDecorations, fill: impl FnOnce(usize) -> usize) -> Option<usize> {
