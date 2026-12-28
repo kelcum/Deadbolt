@@ -2065,7 +2065,7 @@ pub(in crate::components::settings) fn render_ui_node(
     }
     let kind = node["type"].as_str().unwrap_or_default();
     match kind {
-        "stack" => {
+        "stack" | "scroll" => {
             let gap = node["gap"].as_f64().unwrap_or(8.0) as f32;
             let mut stack = g.stack(gap);
             for child in node["children"].as_array().into_iter().flatten() {
@@ -2086,7 +2086,14 @@ pub(in crate::components::settings) fn render_ui_node(
                 container = g.style(container, |style| style.put(style.layout.flex_wrap, 1u8));
             }
             for child in node["children"].as_array().into_iter().flatten() {
-                container = g.child(container, render_ui_node(g, plugin, key, child, depth + 1, scroll));
+                let mut item = render_ui_node(g, plugin, key, child, depth + 1, scroll);
+                if child["flexGrow"].as_f64().is_some_and(|grow| grow > 0.0) {
+                    item = g.style(item, |style| {
+                        style.flex_grow(1.0);
+                        style.px::<1>(style.layout.min_size, 0.0);
+                    });
+                }
+                container = g.child(container, item);
             }
             container
         }
@@ -2098,10 +2105,56 @@ pub(in crate::components::settings) fn render_ui_node(
             for child in node["children"].as_array().into_iter().flatten() {
                 container = g.child(container, render_ui_node(g, plugin, key, child, depth + 1, scroll));
             }
+            if let Some(action) = node["action"].as_str().filter(|s| !s.is_empty())
+                && let Ok(token) = node_token(plugin, key, action, node)
+            {
+                container = g.attach_left_click_owned(container, token, |token, _| {
+                    if let Ok(token) = interned(token) {
+                        component_button(token);
+                        let _ = redraw_view();
+                    }
+                });
+            }
             container
         }
         "divider" => g.divider(),
-        "avatar" | "markdown" => crate::components::plugin_modal::render_node(g, node, depth),
+        "avatar" | "badge" | "code" | "markdown" => crate::components::plugin_modal::render_node(g, node, depth),
+        "tabs" => {
+            let prefix = node["action"].as_str().unwrap_or("tab");
+            let tabs: Vec<Value> = node["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|item| {
+                    let variant = if item["id"] == node["active"] { "primary" } else { "secondary" };
+                    let action = format!("{prefix}:{}", item["id"].as_str().unwrap_or_default());
+                    serde_json::json!({ "type": "button", "label": item["label"], "variant": variant, "action": action })
+                })
+                .collect();
+            let bar = serde_json::json!({ "type": "row", "wrap": true, "children": tabs });
+            render_ui_node(g, plugin, key, &bar, depth + 1, scroll)
+        }
+        "user_mention" => {
+            let id = node["userId"].as_str().unwrap_or_default();
+            let name = node["name"].as_str().filter(|s| !s.is_empty()).unwrap_or(id);
+            if let Ok(user) = id.parse()
+                && crate::plugin_api::extensions::is_snowflake(user)
+                && let Ok(place) = interned(&format!("{plugin}\x1f{key}\x1fmention\x1f{id}"))
+                && let Some(mention) = g.user_mention(place, name, user)
+            {
+                return mention;
+            }
+            g.text(name, 14.0, 600.0, TEXT)
+        }
+        "info_icon" => {
+            let tooltip = node["tooltip"].as_str().unwrap_or_default();
+            let name = node["id"].as_str().unwrap_or(tooltip);
+            let Ok(place) = interned(&format!("{plugin}\x1f{key}\x1finfo\x1f{name}")) else {
+                return g.div();
+            };
+            let icon = "icons/CircleInformation.svg";
+            g.slot_icon_button(place, tooltip, icon, 22.0, 16.0, 11.0, MUTED, TEXT, None, |_| {})
+        }
         "image" => {
             let src = node["src"].as_str().unwrap_or_default();
             let size = node["size"].as_f64().unwrap_or(48.0) as f32;

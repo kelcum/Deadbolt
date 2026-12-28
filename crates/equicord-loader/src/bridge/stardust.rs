@@ -369,11 +369,11 @@ impl Engine {
         if started == Value::Bool(true) {
             crate::components::settings::set_tab(self.loaded[index].plugin.name, true);
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, test))]
         self.refresh_toolbox(index);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     fn refresh_toolbox(&mut self, index: usize) {
         let rows = self.call_worker(index, "toolboxRows", &[], TASK_LIMIT);
         let loaded = &self.loaded[index];
@@ -580,7 +580,7 @@ impl Engine {
 
     pub fn handle(&mut self, task: Task) {
         match task {
-            #[cfg(windows)]
+            #[cfg(any(windows, test))]
             Task::ToolboxClick { owner, label } => {
                 if let Some(index) = self
                     .loaded

@@ -173,14 +173,14 @@ function attachTranslationAccessory(messageId: string, label: string, output: st
     const dispose = addMessageAccessoryButton(
         `translate-plus-${messageId}`,
         {
-            icon: "icons/Language.svg",
+            icon: "icons/GlobeEarth.svg",
             node: {
                 type: "row",
                 gap: 4,
                 wrap: true,
                 align: "center",
                 children: [
-                    { type: "icon", icon: "icons/Language.svg", size: 16 },
+                    { type: "icon", icon: "icons/GlobeEarth.svg", size: 16 },
                     { type: "text", text: `${output} (translated from ${label} - ` },
                     { type: "button", id: "translate-plus-dismiss", label: "Dismiss", variant: "secondary", size: "small", action: "dismiss" },
                     { type: "text", text: ")" },
@@ -212,7 +212,7 @@ const messageCtxPatch: NavContextMenuPatchCallback = (children, { channelId, mes
     if (!group) return;
     group.splice(group.findIndex(c => c?.id === "copy-text") + 1, 0, {
         id: "ec-trans",
-        label: "Translate",
+        label: "Translate Plus",
         onClick: () => handleTranslate(messageId, String(message.content)),
     });
 };
@@ -230,12 +230,12 @@ definePlugin({
     },
 
     messagePopoverButton: {
-        icon: "icons/Language.svg",
+        icon: "icons/GlobeEarth.svg",
         render(message) {
             if (!message.content) return null;
             return {
-                label: "Translate",
-                icon: "icons/Language.svg",
+                label: "Translate Plus",
+                icon: "icons/GlobeEarth.svg",
                 onClick(event) {
                     if (event.messageId) handleTranslate(event.messageId, String(message.content));
                 },

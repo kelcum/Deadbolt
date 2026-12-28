@@ -251,13 +251,13 @@ const settings = definePluginSettings({
                     padding: 10,
                     bordered: true,
                     action: "toggle-mode",
-                    children: demo.map(({ offset, text }) => ({
+                    children: demo.map(({ offset, text }, index) => ({
                         type: "row" as const,
                         gap: 8,
                         align: "center" as const,
                         children: [
                             { type: "text" as const, text: renderTimestamp(new Date(now + offset), mode), color: "muted" },
-                            { type: "info_icon" as const, tooltip: renderTimestamp(new Date(now + offset), "tooltip") },
+                            { type: "info_icon" as const, id: `demo-${index}`, tooltip: renderTimestamp(new Date(now + offset), "tooltip") },
                             { type: "text" as const, text, color: "text" },
                         ],
                     })),

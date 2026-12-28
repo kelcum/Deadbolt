@@ -212,8 +212,7 @@ const settings = definePluginSettings({
                 children: [
                     { type: "tabs", items: tabs.map(k => ({ id: k, label: k })), active: tab, action: "tab" },
                     ...sections[tab],
-                    { type: "divider" },
-                    { type: "heading", title: "Stickers Management" },
+                    ...(stickerPackMetas.length ? [{ type: "divider" }, { type: "heading", title: "Stickers Management" }] satisfies Equicord.UiNode[] : []),
                     {
                         type: "row",
                         gap: 8,
