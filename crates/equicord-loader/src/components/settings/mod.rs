@@ -629,6 +629,70 @@ extern "C" fn eq_capture_settings_scroll(handle_ptr: *const *mut usize) {
 }
 
 #[cfg(target_arch = "x86_64")]
+fn scroll_argument(image: &Image, target: usize) -> Result<usize, String> {
+    use iced_x86::{Instruction, Mnemonic, OpKind, Register};
+    const FULL_SIZE: u64 = 0x6c;
+    const ENTRY: [Register; 4] = [Register::RCX, Register::RDX, Register::R8, Register::R9];
+    let code = gpui::surface_resolver::x64_function(image, target).ok_or("settings scroll renderer has no bounds")?;
+    let call = |ins: &Instruction| ins.mnemonic() == Mnemonic::Call;
+    let copy = |ins: &Instruction| {
+        (ins.mnemonic() == Mnemonic::Mov && ins.op0_kind() == OpKind::Register && ins.op1_kind() == OpKind::Register)
+            .then(|| (ins.op0_register(), ins.op1_register()))
+    };
+    let saved: Vec<(Register, usize)> = code
+        .iter()
+        .take_while(|ins| !call(ins))
+        .filter_map(copy)
+        .filter_map(|(to, from)| Some((to, ENTRY.iter().position(|&entry| entry == from)?)))
+        .collect();
+    let sized = code
+        .iter()
+        .position(|ins| {
+            ins.mnemonic() == Mnemonic::Mov && ins.op1_kind() == OpKind::Immediate8 && ins.immediate(1) == FULL_SIZE
+        })
+        .ok_or("settings scroll renderer sets no size")?;
+    let mut passed = code[sized..]
+        .iter()
+        .skip_while(|ins| !call(ins))
+        .skip(1)
+        .take_while(|ins| !call(ins))
+        .filter_map(copy)
+        .filter(|(to, _)| ENTRY.contains(to))
+        .filter_map(|(_, from)| saved.iter().find(|(register, _)| *register == from))
+        .map(|&(_, argument)| argument);
+    match (passed.next(), passed.next()) {
+        (Some(argument), None) => Ok(argument),
+        _ => Err("settings scroll renderer passes no single scroll handle".to_owned()),
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn scroll_hook(image: &Image, target: usize) -> Result<usize, String> {
+    let (forwarded, detour) = match scroll_argument(image, target)? {
+        1 => (4, settings_scroll_boxed_detour as *const () as usize),
+        2 => (5, settings_scroll_detour as *const () as usize),
+        other => return Err(format!("settings scroll handle is argument {other}, expected 1 or 2")),
+    };
+    arguments::forwards(image, target, forwarded)
+        .map(|()| detour)
+        .map_err(|refusal| refusal.describe("the user-settings-content scroll renderer"))
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn settings_scroll_boxed_detour(
+    child: usize,
+    handle: *const *mut usize,
+    c: usize,
+    d: usize,
+) -> usize {
+    eq_capture_settings_scroll(handle);
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(usize, *const *mut usize, usize, usize) -> usize =
+        unsafe { transmute(SETTINGS_SCROLL_TRAMP.load(Ordering::Acquire)) };
+    original(child, handle, c, d)
+}
+
+#[cfg(target_arch = "x86_64")]
 extern "C-unwind" fn settings_scroll_detour(
     out: usize,
     a: usize,
@@ -1160,14 +1224,12 @@ pub fn install(image: &Image) -> Result<Installed, String> {
         eq_settings_scroll_entry as *const () as usize,
     );
     #[cfg(target_arch = "x86_64")]
-    let (located, detour) = (
-        locate_settings_content_scroll(image).and_then(|target| {
-            arguments::forwards(image, target, 5)
-                .map(|()| target)
-                .map_err(|refusal| refusal.describe("the user-settings-content scroll renderer"))
-        }),
-        settings_scroll_detour as *const () as usize,
-    );
+    let (located, detour) = match locate_settings_content_scroll(image)
+        .and_then(|target| scroll_hook(image, target).map(|detour| (target, detour)))
+    {
+        Ok((target, detour)) => (Ok(target), detour),
+        Err(err) => (Err(err), 0),
+    };
     match located {
         Ok(target) => {
             // SAFETY: `target` takes `&gpui::ScrollHandle` in `x1` on arm64, where `_eq_settings_scroll_entry`
@@ -1203,8 +1265,10 @@ mod tests {
                 continue;
             };
             let target = locate_settings_content_scroll(&image).expect("settings content scroll renderer");
+            #[cfg(target_arch = "x86_64")]
             if !image.arm64 {
-                assert_eq!(arguments::forwards(&image, target, 5), Ok(()), "{variable}");
+                scroll_hook(&image, target).unwrap_or_else(|err| panic!("{variable}: {err}"));
+                println!("scroll handle argument {:?}", scroll_argument(&image, target));
             }
             Pins::open(&image, "settings.scroll").address("renderer", target);
         }
