@@ -22,7 +22,7 @@ use crate::utils::hook::Hook;
 use crate::utils::hook::replace_direct_call;
 use crate::utils::image::{Callees, Chosen, Image, Slots, Survivors, choose};
 use crate::utils::intern::Interner;
-use crate::utils::ops::{Addressing, Mem, Op, Operand, Target};
+use crate::utils::ops::{Addressing, Insn, Mem, Op, Operand, Target};
 
 static POLL: AtomicUsize = AtomicUsize::new(0);
 #[cfg(not(target_arch = "aarch64"))]
@@ -800,7 +800,29 @@ fn channel_offset(image: &Image, (start, end): (usize, usize)) -> Result<usize, 
     Ok(channel)
 }
 
-fn field_offsets(image: &Image, (start, end): (usize, usize), channel: usize) -> Result<(usize, usize, usize), String> {
+fn walk_future(
+    image: &Image,
+    (start, end): (usize, usize),
+    first: bool,
+    visit: impl FnMut(&Insn, &flow::State) -> ControlFlow<()>,
+) {
+    if first {
+        flow::walk(image, start, end, visit);
+    } else {
+        flow::walk_with_output(image, start, end, visit);
+    }
+}
+
+fn field_offsets(image: &Image, bounds: (usize, usize), channel: usize) -> Result<(usize, usize, usize), String> {
+    field_offsets_in(image, bounds, channel, false)
+}
+
+fn field_offsets_in(
+    image: &Image,
+    bounds: (usize, usize),
+    channel: usize,
+    first: bool,
+) -> Result<(usize, usize, usize), String> {
     let mut found = (None, None, None);
     let mut message = 0;
     let mut last_byte = None;
@@ -815,7 +837,7 @@ fn field_offsets(image: &Image, (start, end): (usize, usize), channel: usize) ->
         } if read == size => Some(at as usize),
         _ => None,
     };
-    flow::walk_with_output::<()>(image, start, end, |insn, state| {
+    walk_future(image, bounds, first, |insn, state| {
         if let Op::Load { mem, size: 1, .. } = insn.op {
             last_byte = field(state.load(mem, 0, 1), 1).or(last_byte);
         }
@@ -903,9 +925,9 @@ fn locate(image: &Image) -> Result<(usize, usize, usize), String> {
 type Copies = (usize, Vec<usize>, Vec<usize>);
 
 fn inlined_sends(image: &Image, poll: usize, create: usize, channel: usize) -> Result<Copies, String> {
-    let creates = |(start, end)| {
+    let creates = |bounds, first| {
         let mut found = Vec::new();
-        flow::walk_with_output::<()>(image, start, end, |insn, state| {
+        walk_future(image, bounds, first, |insn, state| {
             if insn.op == Op::Call(Target::Direct(create))
                 && let flow::Value::Offset {
                     from: Holder::Argument(0),
@@ -925,7 +947,7 @@ fn inlined_sends(image: &Image, poll: usize, create: usize, channel: usize) -> R
     };
     let own = image.function_bounds(poll).ok_or("messages: send poll has no bounds")?;
     let fields = field_offsets(image, own, channel)?;
-    let [(_, own_out, own_nonce)] = creates(own)[..] else {
+    let [(_, own_out, own_nonce)] = creates(own, false)[..] else {
         return Err("messages: send poll does not build one message inside its future".into());
     };
     let (mut sites, mut unknown) = (Vec::new(), Vec::new());
@@ -933,16 +955,17 @@ fn inlined_sends(image: &Image, poll: usize, create: usize, channel: usize) -> R
         if bounds.0 == poll || create_fn(image, bounds) != Ok(create) {
             continue;
         }
-        let proven: Vec<usize> = creates(bounds)
+        let proven: Vec<usize> = [false, true]
             .into_iter()
-            .filter(|&(_, out, nonce)| {
+            .flat_map(|first| creates(bounds, first).into_iter().map(move |found| (first, found)))
+            .filter(|&(first, (_, out, nonce))| {
                 out.checked_sub(own_out).is_some_and(|base| {
                     nonce == base + own_nonce
-                        && field_offsets(image, bounds, base + channel)
+                        && field_offsets_in(image, bounds, base + channel, first)
                             == Ok((base + fields.0, base + fields.1, base + fields.2))
                 })
             })
-            .map(|(site, ..)| site)
+            .map(|(_, (site, ..))| site)
             .collect();
         match proven[..] {
             [site] => sites.push(site),
