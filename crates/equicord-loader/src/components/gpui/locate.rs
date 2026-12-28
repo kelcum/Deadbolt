@@ -217,7 +217,11 @@ struct RasterCall {
 
 impl Raster {
     fn resolve(image: &Image, limit: usize) -> Result<Self, String> {
-        const ASSET: &[u8] = b"features_ui/orbs/balance_widget_card_asset.png";
+        Self::at(image, limit, b"features_ui/orbs/balance_widget_card_asset.png")
+            .or_else(|_| Self::at(image, limit, b"features_ui/stage-video-limit-boost.svg"))
+    }
+
+    fn at(image: &Image, limit: usize, asset: &[u8]) -> Result<Self, String> {
         // This use of the balance card's PNG constructs an embedded GPUI Img, sets its width and height, then adds
         // it directly to a Div. Newer builds turn the path into the image source first and pass that to the
         // constructor. Each step is the call that takes what the step before it wrote.
@@ -229,7 +233,7 @@ impl Raster {
             argument_after_output(image, 2)?,
         ];
         let sites = image
-            .find(ASSET)
+            .find(asset)
             .into_iter()
             .flat_map(|literal| image.lea_refs(literal).into_iter().map(move |site| (literal, site)));
         choose(sites, Survivors::One, |(literal, site)| {
@@ -262,7 +266,7 @@ impl Raster {
             };
             let path = calls
                 .iter()
-                .position(|call| call.arguments[..2] == [Value::Address(literal), Value::Constant(ASSET.len() as u64)])
+                .position(|call| call.arguments[..2] == [Value::Address(literal), Value::Constant(asset.len() as u64)])
                 .ok_or("asset not passed with its length")?;
             let (source, construct, slot) = if app(calls[path].arguments[2]).is_some() {
                 (None, path, 2)
@@ -330,18 +334,19 @@ pub struct SvgBuilders {
 
 impl SvgBuilders {
     fn resolve(image: &Image, limit: usize) -> Result<Self, String> {
-        let sites = image
-            .find(b"features_ui/platform-spotify.svg")
+        let assets: [&[u8]; 2] = [b"features_ui/platform-spotify.svg", b"features_ui/guild-shop.svg"];
+        let sites = assets
             .into_iter()
+            .flat_map(|asset| image.find(asset))
             .flat_map(|address| image.lea_refs(address));
-        choose(sites, Survivors::Agree, |spotify| {
+        choose(sites, Survivors::Agree, |site| {
             let new = (4..=6)
-                .find_map(|len| match ops::code(image, spotify - len, spotify)[..] {
+                .find_map(|len| match ops::code(image, site - len, site)[..] {
                     [insn] if insn.len == len => callee(image, &insn),
                     _ => None,
                 })
                 .ok_or("SVG constructor missing")?;
-            let calls = direct_calls(image, spotify, 0x100, true)?;
+            let calls = direct_calls(image, site, 0x100, true)?;
             let [path, _, size, .., into_any] = calls.as_slice() else {
                 return Err("SVG builders missing".to_owned());
             };
