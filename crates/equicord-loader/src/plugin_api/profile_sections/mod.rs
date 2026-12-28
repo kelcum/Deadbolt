@@ -623,6 +623,10 @@ pub struct MemberSince {
     pub modal_app: bool,
 }
 
+pub fn find_member_since(image: &Image) -> Result<MemberSince, String> {
+    locate_member_since(image, locate_profile_bodies(image)?.popout_any)
+}
+
 pub fn locate_member_since(image: &Image, card_body: usize) -> Result<MemberSince, String> {
     let modal = function_using(image, b"profile_upsell.profile_modal")?;
     let found: Vec<usize> = functions_referencing(image, b"member-since-discord-icon")
@@ -1683,7 +1687,7 @@ core::arch::global_asm!(
 );
 
 #[cfg(target_arch = "aarch64")]
-pub fn install(image: &Image) -> String {
+pub fn install(image: &Image, member_since: Result<MemberSince, String>) -> String {
     use crate::utils::hook::Hook;
     let hooks = match locate_profile_bodies(image) {
         Ok(h) => h,
@@ -1714,7 +1718,7 @@ pub fn install(image: &Image) -> String {
         None => "none".to_owned(),
     };
     std::mem::forget(pop_hook);
-    let member_since = match locate_member_since(image, hooks.popout_any) {
+    let member_since = match member_since {
         // SAFETY: the dates builder reads no stack argument, and its entry keeps x0 to x8.
         Ok(found) => match unsafe {
             Hook::install(
@@ -1862,7 +1866,7 @@ extern "C-unwind" fn about_detour(
 }
 
 #[cfg(target_arch = "x86_64")]
-pub fn install(image: &Image) -> String {
+pub fn install(image: &Image, member_since: Result<MemberSince, String>) -> String {
     use crate::utils::hook::Hook;
     let bodies = match locate_profile_bodies(image) {
         Ok(bodies) => bodies,
@@ -1887,7 +1891,6 @@ pub fn install(image: &Image) -> String {
             .about_div
             .map(|about_div| (about_div, about_detour as *const () as usize, &MODAL_TRAMP)),
     );
-    let member_since = locate_member_since(image, bodies.popout_any);
     if let Ok(found) = member_since {
         #[cfg(any(windows, target_os = "linux"))]
         MODAL_DATES.store(found.modal_app, Ordering::Release);
@@ -2128,6 +2131,12 @@ mod tests {
                     matches!(modal, Ok(()) | Err(crate::utils::arguments::Refusal::Fewer { .. })),
                     "{variable}: {modal:?}"
                 );
+                if variable == "EQUICORD_TEST_PE" {
+                    let start = found.modal;
+                    // SAFETY: the test owns this copy of the image.
+                    assert!(unsafe { image.write(start, &[0xe9, 0, 0, 0, 0x70]) });
+                    assert!(locate_member_since(&image, bodies.popout_any).is_err());
+                }
             }
         }
     }
