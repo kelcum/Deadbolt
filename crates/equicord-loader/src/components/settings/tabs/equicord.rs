@@ -107,7 +107,7 @@ fn design_badge() {
 }
 
 fn arrange_badges() {
-    open_custom_view_modal("Your Badges", MODAL_SIZE_MD, |g, _| super::plugins::modal(g, "DeadboltBadges"));
+    open_custom_view_modal("Your Badges", MODAL_SIZE_MD, |g, _| super::plugins::component(g, "DeadboltBadges", "arrange"));
 }
 
 fn contributors() {

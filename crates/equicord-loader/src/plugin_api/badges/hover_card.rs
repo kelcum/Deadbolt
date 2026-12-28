@@ -1,4 +1,6 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::components::gpui::{Div, Gpui};
 use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
@@ -10,7 +12,36 @@ const BACKGROUND: [f32; 4] = [0.633, 0.08, 0.07, 1.0];
 const LINE: [f32; 4] = [0.0, 0.0, 0.72, 1.0];
 const DARKEST: f32 = 0.42;
 
+const TURN: f32 = 3.0;
+const STEP: Duration = Duration::from_millis(60);
+
 static HOVERED: AtomicU64 = AtomicU64::new(0);
+static MOVING: AtomicBool = AtomicBool::new(false);
+static DRAWN: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn turn() -> f32 {
+    static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    STARTED.get_or_init(Instant::now).elapsed().as_secs_f32() / TURN % 1.0
+}
+
+fn keep_moving() {
+    *DRAWN.lock().unwrap_or_else(|err| err.into_inner()) = Some(Instant::now());
+    if MOVING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(|| {
+        while HOVERED.load(Ordering::Relaxed) != 0
+            && DRAWN
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .is_some_and(|at| at.elapsed() < STEP * 10)
+        {
+            crate::plugin_api::message_decorations::request_redraw();
+            std::thread::sleep(STEP);
+        }
+        MOVING.store(false, Ordering::Release);
+    });
+}
 
 fn channels([hue, saturation, light, _]: [f32; 4]) -> [f32; 3] {
     let spread = saturation * light.min(1.0 - light);
@@ -20,17 +51,18 @@ fn channels([hue, saturation, light, _]: [f32; 4]) -> [f32; 3] {
     })
 }
 
-fn letter_colors(count: usize, stops: &[[f32; 4]]) -> Vec<[f32; 4]> {
+fn letter_colors(count: usize, stops: &[[f32; 4]], turn: f32) -> Vec<[f32; 4]> {
     let stops: Vec<_> = stops.iter().map(|&stop| channels(stop)).collect();
-    let Some(last) = stops.len().checked_sub(1) else {
+    if stops.is_empty() {
         return Vec::new();
-    };
+    }
     (0..count)
         .map(|letter| {
-            let along = letter as f32 / (count - 1).max(1) as f32 * last as f32;
-            let from = (along as usize).min(last);
-            let to = (from + 1).min(last);
-            let part = along - from as f32;
+            let across = letter as f32 / (count - 1).max(1) as f32 / 2.0;
+            let along = (across + turn).fract() * stops.len() as f32;
+            let from = along as usize % stops.len();
+            let to = (from + 1) % stops.len();
+            let part = along.fract();
             let hex = [0, 1, 2]
                 .map(|channel| stops[from][channel] + (stops[to][channel] - stops[from][channel]) * part)
                 .map(|value| format!("{:02x}", (value * 255.0).round() as u8))
@@ -54,7 +86,10 @@ pub(crate) fn wrap(g: &Gpui, place: &str, image: Div, size: f32, text: &str, sto
     }
     let (name, line) = text.split_once('\n').unwrap_or((text, ""));
     let title = g.flex(g.div());
-    let colors = letter_colors(name.chars().count(), stops);
+    let colors = letter_colors(name.chars().count(), stops, turn());
+    if stops.len() > 1 {
+        keep_moving();
+    }
     let title = name.chars().zip(colors).fold(title, |title, (letter, color)| {
         let letter = if letter == ' ' { '\u{a0}' } else { letter };
         g.child(title, g.text(letter.encode_utf8(&mut [0; 4]), 14.0, 700.0, color))
@@ -86,7 +121,6 @@ pub(crate) fn wrap(g: &Gpui, place: &str, image: Div, size: f32, text: &str, sto
 #[test]
 fn letters_run_through_the_badge_colors_and_stay_readable() {
     let stops = ["#ff0000", "#00ff00"].map(|hex| crate::components::plugin_modal::hex_to_hsla(hex).unwrap());
-    let shown = letter_colors(3, &stops);
     let near = |color: [f32; 4], hex: &str| {
         let wanted = channels(crate::components::plugin_modal::hex_to_hsla(hex).unwrap());
         channels(color)
@@ -94,11 +128,14 @@ fn letters_run_through_the_badge_colors_and_stay_readable() {
             .zip(wanted)
             .all(|(a, b)| (a - b).abs() < 0.01)
     };
+    let shown = letter_colors(3, &stops, 0.0);
     assert!(near(shown[0], "#ff0000") && near(shown[2], "#00ff00"), "{shown:?}");
-    assert_eq!(letter_colors(1, &stops).len(), 1);
-    assert!(letter_colors(4, &[]).is_empty());
+    let later = letter_colors(3, &stops, 0.5);
+    assert!(near(later[0], "#00ff00") && near(later[2], "#ff0000"), "{later:?}");
+    assert_eq!(letter_colors(1, &stops, 0.0).len(), 1);
+    assert!(letter_colors(4, &[], 0.0).is_empty());
     assert_eq!(
-        letter_colors(2, &[[0.0, 0.0, 0.0, 1.0]; 2]),
+        letter_colors(2, &[[0.0, 0.0, 0.0, 1.0]; 2], 0.3),
         [[0.0, 0.0, DARKEST, 1.0]; 2]
     );
 }
