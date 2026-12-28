@@ -17,6 +17,7 @@ import img_3c20e45bec85cde3 from "file://3c20e45bec85cde3.jpg?base64";
 import img_4aa034ff71d29f41 from "file://4aa034ff71d29f41.png?base64";
 import img_4c57cf29d4e71504 from "file://4c57cf29d4e71504.webp?base64";
 import img_4fb7dcb321da8621 from "file://4fb7dcb321da8621.png?base64";
+import img_5e4a463947a795bd from "file://5e4a463947a795bd.gif?base64";
 import img_7ad758d21b0b1066 from "file://7ad758d21b0b1066.gif?base64";
 import img_7ba5be8fd879e304 from "file://7ba5be8fd879e304.gif?base64";
 import img_7bc3b700ec18e4b6 from "file://7bc3b700ec18e4b6.png?base64";
@@ -54,6 +55,7 @@ import img_c5d57d55e5db79b2 from "file://c5d57d55e5db79b2.png?base64";
 import img_c5228d5c86d5d501 from "file://c5228d5c86d5d501.webp?base64";
 import img_c59680f86e5ee683 from "file://c59680f86e5ee683.webp?base64";
 import img_cbca3dfcd2991634 from "file://cbca3dfcd2991634.gif?base64";
+import img_cdf867f7b74406a4 from "file://cdf867f7b74406a4.gif?base64";
 import img_d10ab30befe9ec81 from "file://d10ab30befe9ec81.png?base64";
 import img_e1109634f824d9be from "file://e1109634f824d9be.png?base64";
 import img_eba83c3c42fe5637 from "file://eba83c3c42fe5637.jpg?base64";
@@ -469,5 +471,19 @@ export const requestedBadges: RequestedBadgeEntry[] = [
         name: "Heartbreak",
         image: `data:image/webp;base64,${img_a4de84f2dc60bda8}`,
         design: { shape: "none", background: "none", colors: [0xffd1dc, 0xa63452], effects: [], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "cdf867f7b74406a4",
+        users: ["195516525631897600"],
+        name: "Euphoria",
+        image: `data:image/gif;base64,${img_cdf867f7b74406a4}`,
+        design: { shape: "none", background: "gradient", colors: [0xffd1f0, 0xb24b92], effects: [], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "5e4a463947a795bd",
+        users: ["195516525631897600"],
+        name: "Fallen",
+        image: `data:image/gif;base64,${img_5e4a463947a795bd}`,
+        design: { shape: "none", background: "gradient", colors: [0xe6f2ff, 0x7184be], effects: [], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
     },
 ];

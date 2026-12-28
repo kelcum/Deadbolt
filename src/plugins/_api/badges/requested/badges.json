@@ -1355,5 +1355,53 @@
             "pair": "b9aa8c284f091216"
         },
         "imageHash": "e8d64bab469c6396"
+    },
+    {
+        "id": "cdf867f7b74406a4",
+        "users": ["195516525631897600"],
+        "name": "Euphoria",
+        "colors": ["#ffd1f0", "#b24b92"],
+        "image": "cdf867f7b74406a4.gif",
+        "imageType": "image/gif",
+        "design": {
+            "shape": "none",
+            "background": "gradient",
+            "effects": [],
+            "speed": 1,
+            "zoom": 1,
+            "x": 0,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "Euphoria",
+            "for": "k3",
+            "pair": "5e4a463947a795bd"
+        },
+        "imageHash": "2ad755449e8af879"
+    },
+    {
+        "id": "5e4a463947a795bd",
+        "users": ["195516525631897600"],
+        "name": "Fallen",
+        "colors": ["#e6f2ff", "#7184be"],
+        "image": "5e4a463947a795bd.gif",
+        "imageType": "image/gif",
+        "design": {
+            "shape": "none",
+            "background": "gradient",
+            "effects": [],
+            "speed": 1,
+            "zoom": 1,
+            "x": 0,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "Fallen",
+            "for": "k3",
+            "pair": "cdf867f7b74406a4"
+        },
+        "imageHash": "e57a5b3b5d8d1a8f"
     }
 ]
