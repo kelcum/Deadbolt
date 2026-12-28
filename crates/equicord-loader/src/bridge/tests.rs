@@ -10718,7 +10718,7 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
         .into_iter()
         .find(|e| e.owner == "UserMessagesPronouns")
         .unwrap();
-    assert_eq!(pronouns.meta["node"]["text"], "they/them");
+    assert_eq!(pronouns.meta["node"]["text"], "• they/them");
     let clock = decorations()
         .into_iter()
         .find(|e| e.owner == "ShowTimeoutDuration")
@@ -13662,8 +13662,8 @@ fn pronouns_use_cached_guild_profiles_for_history_and_skip_bots_and_self() {
         render(id);
     }
     rig.pump();
-    assert_eq!(render(902)[0].meta["node"]["text"], "she/her");
-    assert_eq!(render(903)[0].meta["node"]["text"], "they/them");
+    assert_eq!(render(902)[0].meta["node"]["text"], "• she/her");
+    assert_eq!(render(903)[0].meta["node"]["text"], "• they/them");
     assert!(render(904).is_empty());
     assert!(render(905).is_empty());
     settings_model::remove(key);

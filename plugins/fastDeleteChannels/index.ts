@@ -156,7 +156,7 @@ definePlugin({
         };
         cleanups.push(
             addContextMenuItem("channel-context", menuItem),
-            addContextMenuItem("channel-category-context", menuItem),
+            addContextMenuItem("channel-category-context", { ...menuItem, label: "Fast Delete Category" }),
             addContextMenuItem("thread-context", menuItem),
         );
     },

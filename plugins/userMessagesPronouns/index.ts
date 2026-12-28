@@ -62,7 +62,7 @@ definePlugin({
         const cleaned = raw?.trim().replace(/\n+/g, "");
         if (!cleaned) return null;
         const text = settings.store.pronounsFormat === "LOWERCASE" ? cleaned.toLowerCase() : cleaned;
-        return { type: "text", text, tooltip: "Pronouns", color: "muted", size: 12 };
+        return { type: "text", text: "• " + text, tooltip: "Pronouns", color: "muted", size: 12 };
     },
 
     gateway: {
