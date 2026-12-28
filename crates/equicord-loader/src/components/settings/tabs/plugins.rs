@@ -1069,6 +1069,10 @@ fn grid(
     g.child(page, list)
 }
 
+fn transfer_plugins() {
+    bridge::ui_action("ClientImport", "", "open", None);
+}
+
 fn management(g: &Gpui, enabled: usize) -> Div {
     let restart = RESTART.load(Ordering::Relaxed);
     let color = if restart { [0.11, 0.9, 0.55, 0.12] } else { SURFACE };
@@ -1105,6 +1109,19 @@ fn management(g: &Gpui, enabled: usize) -> Div {
             MUTED,
         ),
     );
+    let card = if crate::plugins::client_import::has_deadbolt() {
+        g.child(
+            card,
+            g.button(
+                row(g, 0.0, START),
+                "Transfer from normal Deadbolt",
+                PRIMARY,
+                transfer_plugins,
+            ),
+        )
+    } else {
+        card
+    };
     if enabled == 0 {
         return card;
     }

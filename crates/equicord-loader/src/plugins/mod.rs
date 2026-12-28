@@ -7,7 +7,7 @@ macro_rules! define_plugin {
 pub(crate) use define_plugin;
 
 pub mod build_expiry;
-mod client_import;
+pub(crate) mod client_import;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod devtools;
 mod download_all_attachments;

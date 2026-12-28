@@ -102,10 +102,10 @@ function openImportModal(initial?: ImportSource[], firstRun = false) {
         const children: Equicord.UiNode[] = [text("Moves your plugins and their settings, your themes and your QuickCSS into Deadbolt. Nothing in the other client gets changed.", true)];
         if (error) children.push({ type: "notice", color: "danger", text: error });
         if (!sources.length) {
-            children.push(text("Couldn't find Vencord, Equicord, Vesktop, Equibop or BetterDiscord on this computer. If you have a settings backup file instead, import it from Backup & Restore."));
+            children.push(text("Couldn't find normal Deadbolt, Vencord, Equicord, Vesktop, Equibop or BetterDiscord on this computer. If you have a settings backup file instead, import it from Backup & Restore."));
             return { type: "stack", gap: 10, children };
         }
-        if (firstRun) children.push(text(`Found ${sources.length === 1 ? `${sources[0].name} on this computer` : "other client mods on this computer"}. Pick the one you want to bring over.`));
+        if (firstRun) children.push(text(`${sources[0].id === "deadbolt" ? "Found the plugins you had on in normal Deadbolt" : sources.length === 1 ? `Found ${sources[0].name} on this computer` : "Found other client mods on this computer"}. ${sources.length === 1 ? "Press Import to bring them over." : "Pick the one you want to bring over."}`));
         children.push({
             type: "scroll", id: "sources", maxHeight: 260, children: sources.map(item => ({
                 type: "stack", gap: 2, padding: 10, radius: 8, border: true, borderColor: item.id === selected ? "brand" : "surface", action: `pick:${item.id}`,
@@ -167,9 +167,10 @@ function openImportModal(initial?: ImportSource[], firstRun = false) {
 
 definePlugin({
     name: "ClientImport",
-    description: "Brings your plugins, their settings, themes and QuickCSS over from Vencord, Equicord, Vesktop, Equibop or BetterDiscord.",
+    description: "Brings your plugins, their settings, themes and QuickCSS over from normal Deadbolt, Vencord, Equicord, Vesktop, Equibop or BetterDiscord.",
     authors: [DeadboltDevs.K3],
     tags: ["Utility"],
+    required: true,
     settings,
     settingsAboutComponent: () => ({ type: "button", id: "client-import", label: "Import from another client mod", action: "open" }),
     onAboutAction: () => openImportModal(),
