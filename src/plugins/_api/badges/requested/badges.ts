@@ -44,7 +44,9 @@ import img_887115c504ee800b from "file://887115c504ee800b.webp?base64";
 import img_6416591f7ec53a25 from "file://6416591f7ec53a25.png?base64";
 import img_67334176be871a31 from "file://67334176be871a31.gif?base64";
 import img_a3d29a87f2975bbf from "file://a3d29a87f2975bbf.png?base64";
+import img_a4de84f2dc60bda8 from "file://a4de84f2dc60bda8.webp?base64";
 import img_a3426277639ce221 from "file://a3426277639ce221.gif?base64";
+import img_b9aa8c284f091216 from "file://b9aa8c284f091216.webp?base64";
 import img_b62f5e7f7bbf1622 from "file://b62f5e7f7bbf1622.gif?base64";
 import img_b4964c0e1b4b2a61 from "file://b4964c0e1b4b2a61.webp?base64";
 import img_b5495ef6ab812999 from "file://b5495ef6ab812999.png?base64";
@@ -453,5 +455,19 @@ export const requestedBadges: RequestedBadgeEntry[] = [
         name: "Nightfall",
         image: `data:image/webp;base64,${img_841b47cd9eb86f9c}`,
         design: { shape: "none", background: "gradient", colors: [0xd6caff, 0x6250a4], effects: [], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "b9aa8c284f091216",
+        users: ["195516525631897600"],
+        name: "Seraph",
+        image: `data:image/webp;base64,${img_b9aa8c284f091216}`,
+        design: { shape: "none", background: "none", colors: [0xd8e8ff, 0x7089b8], effects: [], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "a4de84f2dc60bda8",
+        users: ["195516525631897600"],
+        name: "Heartbreak",
+        image: `data:image/webp;base64,${img_a4de84f2dc60bda8}`,
+        design: { shape: "none", background: "none", colors: [0xffd1dc, 0xa63452], effects: [], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
     },
 ];

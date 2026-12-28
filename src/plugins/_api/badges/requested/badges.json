@@ -1307,5 +1307,53 @@
             "for": "k3"
         },
         "imageHash": "11d091386fbee644"
+    },
+    {
+        "id": "b9aa8c284f091216",
+        "users": ["195516525631897600"],
+        "name": "Seraph",
+        "colors": ["#d8e8ff", "#7089b8"],
+        "image": "b9aa8c284f091216.webp",
+        "imageType": "image/webp",
+        "design": {
+            "shape": "none",
+            "background": "none",
+            "effects": [],
+            "speed": 1,
+            "zoom": 1,
+            "x": 0,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "Seraph",
+            "for": "k3",
+            "pair": "a4de84f2dc60bda8"
+        },
+        "imageHash": "f00d5b7861e256b1"
+    },
+    {
+        "id": "a4de84f2dc60bda8",
+        "users": ["195516525631897600"],
+        "name": "Heartbreak",
+        "colors": ["#ffd1dc", "#a63452"],
+        "image": "a4de84f2dc60bda8.webp",
+        "imageType": "image/webp",
+        "design": {
+            "shape": "none",
+            "background": "none",
+            "effects": [],
+            "speed": 1,
+            "zoom": 1,
+            "x": 0,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "Heartbreak",
+            "for": "k3",
+            "pair": "b9aa8c284f091216"
+        },
+        "imageHash": "e8d64bab469c6396"
     }
 ]
