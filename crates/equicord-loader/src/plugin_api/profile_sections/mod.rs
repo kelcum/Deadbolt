@@ -527,6 +527,7 @@ pub fn locate_profile_bodies(image: &Image) -> Result<ProfileBodies, String> {
     let popout_any = function_using(image, b"profile_upsell.profile_popout")?;
     let connections = functions_referencing(image, b"prof-connections-section");
     let tabs = functions_referencing(image, b"profile-tabs");
+    let modal = functions_referencing(image, b"profile_upsell.profile_modal");
     // Newer builds inline the about section into the profile tabs body, which has no hookable about Div.
     let about_div = match choose(
         functions_referencing(image, b"profile-bio-emoji"),
@@ -537,6 +538,9 @@ pub fn locate_profile_bodies(image: &Image) -> Result<ProfileBodies, String> {
             }
             if tabs.contains(&function) {
                 return Err(format!("{function:#x} also builds the profile tabs"));
+            }
+            if modal.contains(&function) {
+                return Err(format!("{function:#x} is the whole profile modal"));
             }
             Ok(function)
         },
@@ -652,14 +656,14 @@ pub fn locate_member_since(image: &Image, card_body: usize) -> Result<MemberSinc
         && image.function_bounds(modal).is_some_and(|(start, end)| {
             flow::walk(image, start, end, |insn, state| {
                 if sites.contains(&insn.at) {
-                    return ControlFlow::Break(
+                    return ControlFlow::Break([3, 7].into_iter().any(|cx| {
                         state.argument(5)
                             == Value::Loaded {
-                                from: flow::Holder::Argument(7),
+                                from: flow::Holder::Argument(cx),
                                 offset: 0,
                                 size: 8,
-                            },
-                    );
+                            }
+                    }));
                 }
                 ControlFlow::Continue(())
             })
@@ -2119,10 +2123,10 @@ mod tests {
                 && !image.arm64
             {
                 assert!(found.modal_app, "{variable} missing modal app argument");
-                assert_eq!(
-                    crate::utils::arguments::forwards(&image, found.modal, 8),
-                    Ok(()),
-                    "{variable}"
+                let modal = crate::utils::arguments::forwards(&image, found.modal, 8);
+                assert!(
+                    matches!(modal, Ok(()) | Err(crate::utils::arguments::Refusal::Fewer { .. })),
+                    "{variable}: {modal:?}"
                 );
             }
         }

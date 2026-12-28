@@ -403,6 +403,9 @@ fn status_emoji(image: &Image) -> Result<usize, String> {
             .filter(|(_, (start, end))| end - start < 0x60),
         Survivors::One,
         |(policy, bounds)| {
+            if image.branches(bounds.0, bounds.1, Callees::CALLS).len() > 2 {
+                return Err(format!("{:#x} does more than ask the policy", bounds.0));
+            }
             find_call(image, bounds, |target, arguments| {
                 (target == Some(policy)
                     && arguments[..3] == [Value::Argument(0), Value::Constant(1), Value::Argument(3)])

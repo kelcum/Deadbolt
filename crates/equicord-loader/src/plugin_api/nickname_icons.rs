@@ -456,7 +456,7 @@ mod native {
             .into_iter()
             .filter_map(|site| image.function_start(site))
             .filter(|&caller| {
-                image
+                modal.contains(&caller) || image
                     .branches_of(caller, Callees::DIRECT_AND_SLOT_CALLS)
                     .iter()
                     .any(|&(_, target)| modal.contains(&target))
@@ -521,7 +521,7 @@ mod native {
             }
         }
         let user_offset = locate_profile_bodies(image)?.card_user;
-        let card_last = if abi == Abi::Arm64 {
+        let card_last = if abi == Abi::Arm64 || modal.contains(&profile) {
             false
         } else {
             let modal_calls: Vec<_> = image
