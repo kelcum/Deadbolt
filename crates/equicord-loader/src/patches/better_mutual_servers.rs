@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::mem::{MaybeUninit, transmute};
 use std::ops::ControlFlow;
 use std::sync::Mutex;
@@ -33,7 +33,6 @@ struct Row {
 struct List {
     begin: *const Row,
     end: *const Row,
-    context: [usize; 3],
 }
 
 const ROW_SIZE: usize = size_of::<Row>();
@@ -59,7 +58,7 @@ impl Drop for Names {
     }
 }
 
-fn locate(image: &Image, render: usize) -> Result<usize, String> {
+fn locate(image: &Image, render: usize) -> Result<(usize, usize), String> {
     let labels = super::locate::functions_referencing(image, b"USER_PROFILE_MUTUAL_GUILD_GO_TO_SERVER_A11Y_LABEL");
     if labels.len() != 1 {
         return Err(format!("expected one mutual server label, found {}", labels.len()));
@@ -85,7 +84,7 @@ fn locate(image: &Image, render: usize) -> Result<usize, String> {
         from: Root::Argument(1),
         offset: 0,
     };
-    let mut fields = [false; 5];
+    let mut fields = BTreeSet::new();
     let mut guild = false;
     let mut stride = false;
     let mut name = false;
@@ -96,8 +95,8 @@ fn locate(image: &Image, render: usize) -> Result<usize, String> {
                     let Value::Loaded { from, offset, .. } = state.load(mem, extra, 8) else {
                         continue;
                     };
-                    if from == Holder::Argument(1) && (0..=32).contains(&offset) && offset % 8 == 0 {
-                        fields[offset as usize / 8] = true;
+                    if from == Holder::Argument(1) {
+                        fields.insert(offset);
                     }
                     guild |= from == begin && offset == GUILD as i64 && ins.at < name_call;
                 }
@@ -116,10 +115,11 @@ fn locate(image: &Image, render: usize) -> Result<usize, String> {
         }
         ControlFlow::Continue(())
     });
-    if !fields.into_iter().all(|v| v) || !guild || !stride || !name {
+    let words = fields.len();
+    if words < 5 || !fields.into_iter().eq((0..words as i64).map(|word| word * 8)) || !guild || !stride || !name {
         return Err("unrecognized mutual server iterator or name field".into());
     }
-    Ok(list)
+    Ok((list, words))
 }
 
 fn decorate(user: u64, rows: &[Row]) -> Option<(Vec<Row>, Names)> {
@@ -178,17 +178,30 @@ fn decorate(user: u64, rows: &[Row]) -> Option<(Vec<Row>, Names)> {
     Some((copy, names))
 }
 
-extern "C-unwind" fn list_detour(parent: usize, list: *const List) -> usize {
+type Render = extern "C-unwind" fn(usize, *mut List) -> usize;
+
+/// # Safety
+/// `list` is the native iterator, which its callee owns for the call.
+unsafe fn render_rows(original: Render, parent: usize, list: *mut List, rows: &[Row]) -> usize {
+    let std::ops::Range { start: begin, end } = rows.as_ptr_range();
+    // SAFETY: only both bounds change, whatever follows them stays the caller's.
+    let before = unsafe { list.replace(List { begin, end }) };
+    let element = original(parent, list);
+    // SAFETY: as above.
+    unsafe { list.write(before) };
+    element
+}
+
+extern "C-unwind" fn list_detour(parent: usize, list: *mut List) -> usize {
     // SAFETY: the locator checks both arguments and Hook publishes the trampoline before patching.
-    let original: extern "C-unwind" fn(usize, *const List) -> usize =
-        unsafe { transmute(TRAMPOLINE.load(Ordering::Acquire)) };
+    let original: Render = unsafe { transmute(TRAMPOLINE.load(Ordering::Acquire)) };
     let changed = std::panic::catch_unwind(|| {
         let user = full_profile::rendered_user()?;
         if !settings_model::get_or("plugins.BetterMutualServers.enabled", false) {
             return None;
         }
-        // SAFETY: the native iterator loads both bounds and the three captured values from its second argument.
-        let mut view = unsafe { *list.as_ref()? };
+        // SAFETY: the native iterator loads both bounds from its second argument.
+        let view = unsafe { *list.as_ref()? };
         let bytes = (view.end as usize).checked_sub(view.begin as usize)?;
         if view.begin.is_null()
             || !view.begin.is_aligned()
@@ -202,20 +215,17 @@ extern "C-unwind" fn list_detour(parent: usize, list: *const List) -> usize {
         if rows.iter().any(|row| !is_snowflake(row.guild)) {
             return None;
         }
-        let (copy, names) = decorate(user, rows)?;
-        let range = copy.as_ptr_range();
-        view.begin = range.start;
-        view.end = range.end;
-        Some((view, copy, names))
+        decorate(user, rows)
     });
     match changed {
-        Ok(Some((view, _rows, _names))) => original(parent, &view),
+        // SAFETY: the closure checked the list, and the rows and their names outlive the call.
+        Ok(Some((rows, _names))) => unsafe { render_rows(original, parent, list, &rows) },
         _ => original(parent, list),
     }
 }
 
 pub(crate) fn install(image: &Image, render: usize) -> Result<(), String> {
-    let target = locate(image, render)?;
+    let (target, words) = locate(image, render)?;
     // SAFETY: locate verified the list iterator layout and the detour forwards both arguments.
     unsafe { Hook::install(target, list_detour as *const () as usize, &TRAMPOLINE) }?;
     natives::register("setMutualServerDetails", |args| {
@@ -245,7 +255,7 @@ pub(crate) fn install(image: &Image, render: usize) -> Result<(), String> {
         Ok(json!(changed))
     });
     crate::log(&format!(
-        "BetterMutualServers: hooked list at {:#x}",
+        "BetterMutualServers: hooked list at {:#x}, {words} words",
         target - image.base
     ));
     Ok(())
@@ -282,6 +292,34 @@ mod tests {
         *DETAILS.lock().unwrap() = None;
     }
 
+    fn keeps_every_word(count: usize) {
+        extern "C-unwind" fn native(count: usize, list: *mut List) -> usize {
+            // SAFETY: the test passes this many words.
+            let words = unsafe { std::slice::from_raw_parts(list.cast::<usize>(), count) };
+            assert_eq!(words[1] - words[0], ROW_SIZE);
+            assert!(words[2..].iter().copied().eq(2..count), "{words:x?}");
+            words[0]
+        }
+        let row = Row {
+            name: MaybeUninit::uninit(),
+            fields: [MaybeUninit::uninit(); 12],
+            guild: 1,
+            tail: [MaybeUninit::uninit(); 5],
+        };
+        let rows = [row];
+        let mut words = Vec::from_iter(0..count);
+        // SAFETY: the words start with both bounds.
+        let element = unsafe { render_rows(native, count, words.as_mut_ptr().cast(), &rows) };
+        assert_eq!(element, rows.as_ptr() as usize);
+        assert!(words.into_iter().eq(0..count));
+    }
+
+    #[test]
+    fn everything_after_the_bounds_reaches_discord() {
+        keeps_every_word(5);
+        keeps_every_word(6);
+    }
+
     #[test]
     fn locates_the_mutual_server_list() {
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
@@ -289,7 +327,9 @@ mod tests {
                 continue;
             };
             let render = crate::plugin_api::badges::full_profile::locate(&image).unwrap().render;
-            let list = locate(&image, render).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let (list, words) = locate(&image, render).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            println!("the mutual server list has {words} words");
+            keeps_every_word(words);
             let mut pins = Pins::open(&image, "better_mutual_servers");
             pins.address("list", list);
         }

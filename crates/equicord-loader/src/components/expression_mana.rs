@@ -747,10 +747,9 @@ fn locate_stock_tabs(image: &Image, tabs_append: usize) -> Result<(CallSite, Cal
                 offset,
                 ..
             } = state.load(mem, 0, 8)
-            && (0..=64).contains(&offset)
             && offset % 8 == 0
         {
-            fields |= 1 << (offset / 8);
+            fields |= 1 << (offset / 8).clamp(0, 15);
         }
         ControlFlow::Continue(())
     });
