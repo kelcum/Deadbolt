@@ -339,7 +339,7 @@ extern "C-unwind" fn icon<const COPY: usize>(
 ) -> usize {
     let original: Icon = unsafe { std::mem::transmute(ICON[COPY].load(Ordering::Acquire)) };
     ROUND.set(0.0);
-    if is_plausible_ptr(rich) && is_plausible_ptr(style) && artwork::allocator() != 0 && avatars() {
+    if is_plausible_ptr(rich) && is_plausible_ptr(style & !4) && artwork::allocator() != 0 && avatars() {
         let mut copy = unsafe { *(rich as *const [usize; RICH_WORDS]) };
         let picture = unsafe { list::<Link>(&copy, LINKS) }
             .iter()
