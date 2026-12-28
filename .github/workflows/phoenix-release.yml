@@ -95,6 +95,8 @@ jobs:
 
                   \`.\\equicord-inject.exe --uninstall\` puts Discord back. New builds show up in Discord under **Settings > Updater**.
 
+                  **Updating from the first builds of December 28?** Their updater can't download new builds. Install this one by hand once, the same way as above. Your settings stay.
+
                   **Coming from normal Deadbolt?** Your plugins, themes and QuickCSS can come along. Deadbolt offers it on the first start, or press **Transfer from normal Deadbolt** on the Plugins page.
 
                   The files aren't signed, so Windows can warn about them. If Windows Defender blocks one, leave it blocked and tell us on [Discord](https://discord.gg/x4n).
