@@ -16,6 +16,8 @@ const OURS: u32 = 1 << 31;
 const SEEN: Duration = Duration::from_secs(1);
 const BEAT: Duration = Duration::from_millis(66);
 const AWAY: Duration = Duration::from_millis(250);
+const NAMES: Duration = Duration::from_millis(132);
+const NAMES_AWAY: Duration = Duration::from_secs(1);
 
 static REQUEST: AtomicUsize = AtomicUsize::new(0);
 static FIRE: AtomicUsize = AtomicUsize::new(0);
@@ -51,20 +53,23 @@ fn grid() -> Instant {
     now.checked_sub(Duration::from_nanos(since as u64)).unwrap_or(now)
 }
 
-fn beat(now: Instant) -> Duration {
-    let focused = match FOCUS.get() {
+fn focused(now: Instant) -> bool {
+    match FOCUS.get() {
         Some((at, focused)) if now.saturating_duration_since(at) < AWAY => focused,
         _ => {
             let focused = crate::patches::ctrl_q::is_discord_foreground();
             FOCUS.set(Some((now, focused)));
             focused
         }
-    };
-    if focused { BEAT } else { AWAY }
+    }
+}
+
+fn beat(now: Instant) -> Duration {
+    if focused(now) { BEAT } else { AWAY }
 }
 
 pub(crate) fn name_beat() -> Duration {
-    beat(Instant::now())
+    if focused(Instant::now()) { NAMES } else { NAMES_AWAY }
 }
 
 fn step(drawn: Option<Instant>, now: Instant, beat: Duration) -> Duration {
