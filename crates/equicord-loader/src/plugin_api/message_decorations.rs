@@ -1440,6 +1440,9 @@ fn render_header_decorations(g: &Gpui, decorations: &HeaderDecorations) -> Div {
         style.px::<1>(style.layout.padding + 8, 4.0);
         style.px::<1>(style.layout.min_size + 8, 20.0);
         style.put(style.layout.align_items, 4u8);
+        if let Some(own) = style.layout.align_self {
+            style.put(own, 4u8);
+        }
     });
     decorations_in(g, wrapper, &decorations.entries, (row_slot, decorations.row), &next)
 }

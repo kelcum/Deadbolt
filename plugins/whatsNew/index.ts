@@ -91,10 +91,8 @@ definePlugin({
         const { lastSeen, showOnUpdate } = settings.store;
         const seenAt = releases.findIndex(r => r.id === lastSeen);
         if (!seenAt) return;
-        if (showOnUpdate) showTimer = setTimeout(() => {
-            if (Settings.plugins.ClientImport.offered) open(releases.slice(0, Math.max(1, seenAt)));
-        }, 8000);
-        else settings.store.lastSeen = releases[0].id;
+        if (!showOnUpdate) settings.store.lastSeen = releases[0].id;
+        else if (Settings.plugins.ClientImport.offered) showTimer = setTimeout(() => open(releases.slice(0, Math.max(1, seenAt))), 8000);
     },
 
     stop() {

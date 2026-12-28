@@ -1331,7 +1331,8 @@ unsafe extern "C-unwind" fn send_row(input: *mut Div, state: *const *const u8) -
         None => {
             reset_actions();
             let hidden = g.style(row, |style| style.put(style.layout.display, 3u8));
-            g.child(g.flex(g.div()), hidden)
+            let empty = g.style(g.flex(g.div()), |style| style.put(style.layout.align_items, 4u8));
+            g.child(empty, hidden)
         }
         Some(buttons) if buttons.is_empty() => {
             reset_actions();

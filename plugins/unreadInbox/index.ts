@@ -175,7 +175,7 @@ definePlugin({
     },
 
     headerBarButton: {
-        icon: "icons/Inbox.svg",
-        render: () => ({ icon: "icons/Inbox.svg", label: "Smart inbox", tooltip: "Smart inbox", onClick: openInbox }),
+        icon: "icons/ChatMarkUnread.svg",
+        render: () => ({ icon: "icons/ChatMarkUnread.svg", label: "Smart inbox", tooltip: "Smart inbox", onClick: openInbox }),
     },
 });
