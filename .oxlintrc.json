@@ -136,6 +136,12 @@
             }
         },
         {
+            "files": ["scripts/**", "src/plugins/_api/badges/requested/**"],
+            "rules": {
+                "path-alias/no-relative": "off"
+            }
+        },
+        {
             "files": ["**/*.d.ts"],
             "rules": {
                 "@stylistic/object-curly-spacing": "off"

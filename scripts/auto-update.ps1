@@ -246,8 +246,8 @@ try {
                             if (Test-Path (Join-Path $RepoRoot ".git\MERGE_HEAD")) { git merge --abort 2>&1 | Write-Lines }
                             if ((git rev-parse HEAD) -ne $preMergeSha) { git reset --hard $preMergeSha 2>&1 | Write-Lines }
                             if ($conflicted) {
-                                Log "Merge from $upstreamRef conflicted in: $($conflicted -join ', '). Aborted, needs a manual merge."
-                                Send-StuckAlert "conflict" "Merging upstream Equicord conflicts in $($conflicted.Count) file(s), so the fork is falling behind. It needs a manual merge."
+                                Set-Checked "conflict", "merge"
+                                Log "Merge from $upstreamRef conflicted in: $($conflicted -join ', '). Leaving it to Upstream Sync on GitHub, which settles conflicts by itself."
                             } else {
                                 Log "Merge from $upstreamRef failed without conflicts (exit $mergeExit), see the lines above."
                                 Send-StuckAlert "merge" "Merging upstream Equicord keeps failing, so the fork is falling behind. Check the log."

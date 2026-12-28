@@ -56,11 +56,25 @@
     animation: none !important;
 }
 
-.vc-deadbolt-chat-badges :is(.deadbolt-creator-badge, .deadbolt-contributor-badge, .deadbolt-plugin-creator-badge, .ruinednz-badge) {
+.vc-deadbolt-chat-badges
+    :is(
+        .deadbolt-creator-badge,
+        .deadbolt-contributor-badge,
+        .deadbolt-plugin-creator-badge,
+        .ruinednz-badge
+    ) {
     animation: none !important;
 }
 
-.vc-deadbolt-chat-badges :is(.deadbolt-creator-badge, .deadbolt-contributor-badge, .ruinednz-badge, .null-creator-badge, .avora-creator-badge) img {
+.vc-deadbolt-chat-badges
+    :is(
+        .deadbolt-creator-badge,
+        .deadbolt-contributor-badge,
+        .ruinednz-badge,
+        .null-creator-badge,
+        .avora-creator-badge
+    )
+    img {
     animation: none !important;
 }
 

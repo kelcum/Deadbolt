@@ -26,14 +26,7 @@
 .vitra-creator-tip-title {
     font-weight: 700;
     font-size: 14px;
-    background: linear-gradient(
-        100deg,
-        #f6efe4,
-        #f3c79d 25%,
-        #c9a6e8 50%,
-        #f3c79d 75%,
-        #f6efe4
-    );
+    background: linear-gradient(100deg, #f6efe4, #f3c79d 25%, #c9a6e8 50%, #f3c79d 75%, #f6efe4);
     background-size: 200% auto;
     background-clip: text;
     -webkit-text-fill-color: transparent;

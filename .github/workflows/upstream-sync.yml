@@ -7,7 +7,6 @@ on:
 permissions:
     contents: write
     actions: write
-    checks: read
 
 concurrency:
     group: upstream-sync
@@ -33,8 +32,8 @@ jobs:
             - name: Merge upstream
               id: merge
               run: |
-                  git config user.name "github-actions[bot]"
-                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                  git config user.name "kelcum"
+                  git config user.email "295499481+kelcum@users.noreply.github.com"
                   git remote add upstream https://github.com/Equicord/Equicord.git
                   git fetch --no-tags upstream main
                   behind=$(git rev-list --count HEAD..upstream/main)
@@ -44,38 +43,24 @@ jobs:
                       exit 0
                   fi
                   if ! git merge --no-ff --no-edit upstream/main; then
-                      for f in README.md browser/userscript.meta.js; do
-                          if git diff --name-only --diff-filter=U | grep -qx "$f"; then
-                              git checkout --ours -- "$f"
-                              git add "$f"
+                      files=$(git diff --name-only --diff-filter=U)
+                      git merge --abort
+                      git merge --no-ff --no-commit -X ours upstream/main || true
+                      { echo "$files" | grep -xE 'README.md|browser/userscript.meta.js' || true; git diff --name-only --diff-filter=U; } | sort -u | while read -r f; do
+                          if git cat-file -e "HEAD:$f" 2>/dev/null; then
+                              git checkout HEAD -- "$f"
+                          else
+                              git rm -q -f --ignore-unmatch -- "$f"
                           fi
                       done
-                      left=$(git diff --name-only --diff-filter=U)
-                      if [ -n "$left" ]; then
-                          {
-                              echo "Upstream merge has conflicts that need a hand:"
-                              echo '```'
-                              echo "$left"
-                              echo '```'
-                          } >> "$GITHUB_STEP_SUMMARY"
-                          files=$(echo $left)
-                          prev_run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/upstream-sync.yml/runs?status=completed&per_page=1" --jq '.workflow_runs[0].id // empty')
-                          prev=""
-                          if [ -n "$prev_run" ]; then
-                              for job in $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$prev_run/jobs" --jq '.jobs[].id'); do
-                                  prev="$prev$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" --jq '.[].message')"
-                              done
-                          fi
-                          if echo "$prev" | grep -qxF "Equicord merge conflicts in: $files"; then
-                              echo "::warning::Equicord merge conflicts in: $files"
-                              echo "Same conflicts as the last run, already reported, so this run does not fail again." >> "$GITHUB_STEP_SUMMARY"
-                              echo "behind=0" >> "$GITHUB_OUTPUT"
-                              exit 0
-                          fi
-                          echo "::error::Equicord merge conflicts in: $files"
-                          exit 1
-                      fi
                       git commit --no-edit
+                      {
+                          echo "Conflicts settled by keeping Deadbolt's version of the clashing lines:"
+                          echo '```'
+                          echo "$files"
+                          echo '```'
+                      } >> "$GITHUB_STEP_SUMMARY"
+                      echo "::warning::Kept Deadbolt's lines where Equicord clashed in: $(echo $files)"
                   fi
 
             - name: Setup PNPM
