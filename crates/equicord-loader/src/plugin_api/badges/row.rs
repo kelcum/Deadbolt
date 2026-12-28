@@ -988,14 +988,10 @@ pub(super) fn on_click(arg: &str) {
         let _ = natives::call("openExternal", &json!([link]));
     }
     match badge.source {
-        Source::Contributor => open_contributor([user, 0], std::ptr::null_mut()),
-        Source::Plugin { .. }
-            if matches!(
-                badge.text("id"),
-                Some("deadbolt_contributor_badge" | "deadbolt_plugin_creator_badge")
-            ) =>
-        {
-            open_contributor([user, 0], std::ptr::null_mut());
+        Source::Contributor => {
+            MODAL_USER.store(user, Ordering::Relaxed);
+            let name = display_name(user);
+            let _ = gpui::open_custom_view_modal(name, MODAL_SIZE_LG, contributor_modal);
         }
         Source::EquicordDonor if badge.text("description") == Some(TRANSLATOR) => {
             if !gpui::open_custom_view_modal(TRANSLATOR, MODAL_SIZE_SM, translator_modal) {
@@ -1014,11 +1010,6 @@ pub(super) fn on_click(arg: &str) {
         }
         Source::Plugin { .. } => dispatch(user, guild, &badge, false),
     }
-}
-
-pub(crate) fn open_contributor([user, _]: [u64; 2], _: *mut c_void) {
-    MODAL_USER.store(user, Ordering::Relaxed);
-    let _ = gpui::open_custom_view_modal(display_name(user), MODAL_SIZE_LG, contributor_modal);
 }
 
 fn on_context(arg: &str, app: *mut c_void) {
