@@ -90,6 +90,7 @@ def frames(image):
     step = math.ceil(count / MAX_FRAMES)
     kept, delay = [], 0
     for index, frame in enumerate(ImageSequence.Iterator(image)):
+        frame.load()
         delay += frame.info.get("duration", 100) or 100
         if index % step == step - 1 or index == count - 1:
             kept.append((frame.convert("RGBA"), delay))
