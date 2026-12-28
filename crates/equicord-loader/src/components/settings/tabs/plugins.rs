@@ -2070,6 +2070,22 @@ pub(in crate::components::settings) fn render_ui_node(
         }
         "divider" => g.divider(),
         "avatar" | "markdown" => crate::components::plugin_modal::render_node(g, node, depth),
+        "image" => {
+            let src = node["src"].as_str().unwrap_or_default();
+            let size = node["size"].as_f64().unwrap_or(48.0) as f32;
+            let radius = node["radius"].as_f64().unwrap_or(8.0) as f32;
+            let asset = if src.starts_with("https://") {
+                crate::plugin_api::notifications::loaded_image(src).map(|(asset, _)| asset)
+            } else {
+                Some(src)
+            };
+            let image = asset.map_or_else(|| g.div(), |asset| g.moving_image(asset, size, radius));
+            g.style(image, |style| {
+                style.px::<1>(style.layout.size, size);
+                style.px::<1>(style.layout.size + 8, size);
+                style.flex_shrink(0.0);
+            })
+        }
         "icon" => {
             if let Some(icon_path) = g.valid_icon(node) {
                 let size = node["size"].as_f64().unwrap_or(16.0) as f32;
