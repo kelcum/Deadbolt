@@ -213,13 +213,16 @@ fn on_attach() {
         || "message_popover: host image not found".to_owned(),
         crate::plugin_api::message_popover::install,
     ));
+    let member_since = host
+        .as_ref()
+        .map(crate::plugin_api::profile_sections::find_member_since);
     status.push(host.as_ref().map_or_else(
         || "nickname_icons: host image not found".to_owned(),
         crate::plugin_api::nickname_icons::install,
     ));
-    status.push(host.as_ref().map_or_else(
+    status.push(host.as_ref().zip(member_since).map_or_else(
         || "profile_sections: host image not found".to_owned(),
-        crate::plugin_api::profile_sections::install,
+        |(image, member_since)| crate::plugin_api::profile_sections::install(image, member_since),
     ));
     status.push(host.as_ref().map_or_else(
         || "server_list: host image not found".to_owned(),
