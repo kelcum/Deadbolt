@@ -1327,14 +1327,30 @@ fn arena_basics(image: &Image) -> Result<Basics, String> {
         .find_map(|&call| Some((call, child_storage(image, call).ok()?)))
         .ok_or("empty favorites Div child builder missing")?;
 
-    let sign_in = anchor(image, b"go-live-screen-access-settings")?;
-    let button = direct_calls(image, sign_in, 0x100, true)?;
-    let div_child_button = button
-        .iter()
-        .position(|&call| callback_layout(image, call).is_ok())
-        .and_then(|click| button.get(click + 1).copied())
-        .filter(|&child| holds_div(child))
+    let reaction = direct_calls(image, anchor(image, b"forum-reaction-remove")?, 0x40, true)?;
+    let built = |id: &[u8]| {
+        let site = anchor(image, id).ok()?;
+        let calls = direct_calls(image, site, 0x100, true).ok()?;
+        (calls.first().is_some() && calls.first() == reaction.first()).then_some((site, calls))
+    };
+    let screen_access = built(b"go-live-screen-access-settings");
+    let div_child_button = button_child(image, push, children)
+        .or_else(|| {
+            let (_, button) = screen_access.as_ref()?;
+            button
+                .iter()
+                .position(|&call| callback_layout(image, call).is_ok())
+                .and_then(|click| button.get(click + 1).copied())
+                .filter(|&child| holds_div(child))
+        })
         .ok_or("screen access button parent missing")?;
+    let (sign_in, _) = screen_access
+        .or_else(|| {
+            [&b"ui-crash-reload"[..], b"acct-edit", b"ev-create"]
+                .into_iter()
+                .find_map(built)
+        })
+        .ok_or("Mana button site missing")?;
 
     Ok(Basics {
         sign_in,
@@ -1352,6 +1368,44 @@ fn arena_basics(image: &Image) -> Result<Basics, String> {
         push,
         children,
     })
+}
+
+fn button_child(image: &Image, push: usize, children: usize) -> Option<usize> {
+    let this = abi(image).0[0];
+    let stores = |call: usize| {
+        call == push
+            || !image.arm64
+                && decode(image, call, 0x10).is_ok_and(|code| {
+                    matches!(Vec::from_iter(code.into_iter().take(2))[..], [field, store]
+                        if field.mnemonic() == Mnemonic::Add
+                            && field.op0_register() == this
+                            && field.op1_kind() == OpKind::Immediate8to64
+                            && field.immediate(1) == children as u64
+                            && branch_target(image, &store) == Some(push))
+                })
+    };
+    let mut parents: Vec<usize> =
+        crate::patches::locate::functions_referencing(image, b"mana_gpui::components::button::Button")
+            .into_iter()
+            .flat_map(|element| {
+                super::modal::callers(image, element)
+                    .into_iter()
+                    .map(move |site| (element, site))
+            })
+            .filter_map(|(element, site)| {
+                let parent = image.function_start(site)?;
+                let calls = direct_calls(image, parent, 0x80, true).ok()?;
+                (matches!(calls[..], [first, second, ..] if first == element && stores(second))
+                    && immediate(image, parent, 2) == Ok(size_of::<super::Div>()))
+                .then_some(parent)
+            })
+            .collect();
+    parents.sort_unstable();
+    parents.dedup();
+    match parents[..] {
+        [parent] => Some(parent),
+        _ => None,
+    }
 }
 
 fn child_storage(image: &Image, div_child: usize) -> Result<(usize, usize, usize, usize), String> {
@@ -1502,7 +1556,19 @@ fn page_names(image: &Image) -> Result<Vec<(usize, usize)>, String> {
 
 fn page_read(image: &Image, function: usize, arg: Reg) -> Option<usize> {
     let mut copies = arg.bit();
+    let mut skipped = HashMap::new();
+    let mut jumped = false;
     flow::walk_outlined(image, Returns::InRegister, function, function + 0x200, |insn, _| {
+        if let Some(kept) = skipped.remove(&insn.at) {
+            copies = if jumped { kept } else { copies & kept };
+        }
+        jumped = matches!(insn.op, Op::Jump(_));
+        if let Op::Branch(target) | Op::Jump(Target::Direct(target)) = insn.op {
+            skipped
+                .entry(target)
+                .and_modify(|kept| *kept &= copies)
+                .or_insert(copies);
+        }
         let mem = match insn.op {
             Op::Load {
                 dst,
