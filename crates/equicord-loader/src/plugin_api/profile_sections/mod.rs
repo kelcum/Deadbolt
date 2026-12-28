@@ -1155,8 +1155,8 @@ fn profile_sections_div(g: &Gpui, user_id: u64, side_bar: bool, placement: Place
         style.px::<2>(style.layout.gap, 8.0);
     });
     for (owner, id, node, collection) in &mut sections {
+        node["light"] = light_profile(user_id, crate::plugin_api::extensions::live_context().guild_id).into();
         let slot = if *collection {
-            node["light"] = light_profile(user_id, crate::plugin_api::extensions::live_context().guild_id).into();
             "profile_collection"
         } else {
             "profile_section"

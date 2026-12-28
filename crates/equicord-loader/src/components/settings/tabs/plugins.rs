@@ -1483,7 +1483,10 @@ pub(crate) fn render_extension_node(g: &Gpui, slot: &'static str, owner: &str, i
         owner,
         id,
         node,
-        Default::default(),
+        NodeContext {
+            depth: 0,
+            light: node["light"] == true,
+        },
     )
 }
 
