@@ -374,10 +374,14 @@ fn locates_the_profile_tab_body_append() {
         };
         let modal = function_using(&image, b"profile_upsell.profile_modal").unwrap();
         let basics = locate::basics(&image).unwrap();
-        let (site, append) = body_call(&image, modal, &basics).unwrap();
         let mut pins = Pins::open(&image, "profile_tabs");
-        pins.pin("body_call", Address(site - image.base));
-        pins.pin("append", Address(append - image.base));
+        if !functions_referencing(&image, b"profile-tab-list").contains(&modal) {
+            assert!(body_call(&image, modal, &basics).is_err());
+        } else {
+            let (site, append) = body_call(&image, modal, &basics).unwrap();
+            pins.pin("body_call", Address(site - image.base));
+            pins.pin("append", Address(append - image.base));
+        }
         let (site, append, drop_slow) = leyline::body_call(&image).unwrap();
         pins.pin("leyline_body_call", Address(site - image.base));
         pins.pin("leyline_append", Address(append - image.base));

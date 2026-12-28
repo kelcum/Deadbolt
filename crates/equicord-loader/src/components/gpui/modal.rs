@@ -102,7 +102,7 @@ pub const MODAL_SIZE_XL: u8 = 3;
 static CURRENT_MODAL_SIZE: AtomicU8 = AtomicU8::new(MODAL_SIZE_LG);
 
 #[repr(C, align(16))]
-struct ModalBuffer([u8; 0x400]);
+struct ModalBuffer([u8; 0x480]);
 
 pub(super) type Content = fn(&Gpui, &str) -> Div;
 
@@ -1455,8 +1455,8 @@ unsafe extern "C-unwind" fn render_view(
         .unwrap_or_else(|err| err.into_inner())
         .clone()
         .unwrap_or((Cow::Borrowed(""), |g, _| g.div()));
-    let mut modal = ModalBuffer([0; 0x400]);
-    let mut built = ModalBuffer([0; 0x400]);
+    let mut modal = ModalBuffer([0; 0x480]);
+    let mut built = ModalBuffer([0; 0x480]);
     RENDER_APP.store(_app as usize, Ordering::Relaxed);
     RENDER_WINDOW.store(window as usize, Ordering::Relaxed);
     let _render_guard = RenderCtxGuard;

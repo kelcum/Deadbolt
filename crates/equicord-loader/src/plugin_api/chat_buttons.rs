@@ -34,6 +34,7 @@ pub(crate) fn composer_state_changed() {
 pub const MENU_OWNER: &str = "ChatInputButtonAPI";
 
 static APPEND: AtomicUsize = AtomicUsize::new(0);
+static DROP_SHARED: AtomicUsize = AtomicUsize::new(0);
 static COMPOSER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static COMPOSER_CHANNEL: AtomicU64 = AtomicU64::new(0);
 pub(crate) static COMPOSER_CX: AtomicUsize = AtomicUsize::new(0);
@@ -689,6 +690,7 @@ struct Row {
     site: usize,
     append: usize,
     children: Option<SendChildren>,
+    drop_shared: Option<usize>,
 }
 
 #[cfg_attr(not(any(test, all(target_os = "linux", target_arch = "aarch64"))), allow(dead_code))]
@@ -766,6 +768,7 @@ fn action_row(image: &Image) -> Result<Row, String> {
         .ok_or("composer render with send, field and area IDs unavailable")?;
     let abi = arguments::abi(image).map_err(|err| err.describe("composer render"))?;
     let mut children = None;
+    let mut drop_shared = None;
     let (site, append) = match abi {
         Abi::Arm64 if image.read(image.base, 4) == Some(b"\x7fELF") => {
             use gpui::surface_layers;
@@ -918,7 +921,15 @@ fn action_row(image: &Image) -> Result<Row, String> {
             (site, start)
         }
         Abi::Arm64 => arm64_append(image, render, end, send..field, field..area)?,
-        Abi::Win64 | Abi::SysV => x86_append(image, abi, render, end, send..field, field..area)?,
+        Abi::Win64 | Abi::SysV => match x86_append(image, abi, render, end, send..field, field..area) {
+            Ok(found) => found,
+            Err(err) => {
+                let (site, append, drop) =
+                    shared_append(image, render, end, field..area).map_err(|shared| format!("{err}, {shared}"))?;
+                drop_shared = Some(drop);
+                (site, append)
+            }
+        },
     };
     let caller = image
         .only_caller(render)
@@ -933,7 +944,80 @@ fn action_row(image: &Image) -> Result<Row, String> {
         site,
         append,
         children,
+        drop_shared,
     })
+}
+
+fn shared_append(
+    image: &Image,
+    render: usize,
+    end: usize,
+    calls: std::ops::Range<usize>,
+) -> Result<(usize, usize, usize), String> {
+    use crate::utils::image::Callees;
+    use iced_x86::{Code, Decoder, DecoderOptions, Mnemonic};
+
+    let builders: BTreeSet<_> = image
+        .find(b"composer-button")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .filter_map(|at| image.function_start(at))
+        .collect();
+    let mut found = image
+        .branches(render, end, Callees::CALLS)
+        .into_iter()
+        .filter(|(site, target)| calls.contains(site) && builders.contains(target));
+    let (site, append) = found
+        .next()
+        .filter(|_| found.next().is_none())
+        .ok_or("shared action list append unavailable or ambiguous")?;
+    arguments::forwards(image, append, 2).map_err(|err| err.describe("shared action list append"))?;
+    let (start, end) = image
+        .function_bounds(append)
+        .filter(|&(start, _)| start == append)
+        .ok_or("shared action list append bounds unavailable")?;
+    let code: Vec<_> = Decoder::with_ip(
+        64,
+        image.read(start, end - start).ok_or("shared action list append unreadable")?,
+        start as u64,
+        DecoderOptions::NONE,
+    )
+    .into_iter()
+    .collect();
+    let counts_elements = code.windows(3).any(|ops| {
+        ops[0].code() == Code::Mov_r64_rm64
+            && ops[1].code() == Code::Sub_r64_rm64
+            && ops[2].mnemonic() == Mnemonic::Shr
+            && ops[2].immediate8() == 5
+            && ops[0].memory_base() == ops[1].memory_base()
+            && ops[0]
+                .memory_displacement64()
+                .wrapping_sub(ops[1].memory_displacement64())
+                == 16
+            && ops[0].op0_register() == ops[1].op0_register()
+            && ops[1].op0_register() == ops[2].op0_register()
+    });
+    if !counts_elements {
+        return Err("shared action list layout changed".into());
+    }
+    let make_mut = image
+        .branches(start, end, Callees::CALLS)
+        .first()
+        .ok_or("shared action row unavailable")?
+        .1;
+    let make_mut = match image.calls_in(make_mut, make_mut + 5)[..] {
+        [(at, target)] if at == make_mut => target,
+        _ => make_mut,
+    };
+    if !image
+        .functions_at_column(b"leyline/src/box_pool.rs", 47)
+        .iter()
+        .any(|&(at, _)| at == make_mut)
+    {
+        return Err("shared action row does not use the Leyline box pool".into());
+    }
+    let drop = crate::patches::leyline::locate_drop_slow(image, make_mut)?;
+    Ok((site, append, drop))
 }
 
 fn x86_append(
@@ -1260,6 +1344,53 @@ unsafe extern "C-unwind" fn send_row(input: *mut Div, state: *const *const u8) -
 
 type Append = unsafe extern "C-unwind" fn(*mut Div, *const [usize; 3]) -> Div;
 
+type AppendShared = unsafe extern "C-unwind" fn(usize, *const [usize; 4]) -> usize;
+
+unsafe extern "C-unwind" fn append_shared(row: usize, list: *const [usize; 4]) -> usize {
+    use crate::plugin_api::message_decorations::{append_chat_buttons, empty_box};
+    // SAFETY: the locator verifies the shared row builder and its list of 32-byte elements.
+    let original: AppendShared = unsafe { std::mem::transmute(APPEND.load(Ordering::Acquire)) };
+    let recorded = native::ELEMENTS.take();
+    let [_, first, _, last] = unsafe { *list };
+    if !gpui::is_ready() || first == last {
+        return unsafe { original(row, list) };
+    }
+    // SAFETY: only the initialized pointer of each 32-byte element is read.
+    let disabled =
+        unsafe { native::only_disabled_send(recorded, (first..last).step_by(32).map(|at| *(at as *const usize))) };
+    let (buttons, wrappers) = split_wrappers(composer_entries(), disabled);
+    let row = match buttons {
+        Some(buttons) => {
+            if buttons.is_empty() {
+                reset_actions();
+            }
+            let row = append_chat_buttons(row, buttons);
+            unsafe { original(row, list) }
+        }
+        None => match empty_box() {
+            Some(hidden) => {
+                reset_actions();
+                // SAFETY: the detached row owns the native actions until it is released here.
+                unsafe {
+                    let hidden = original(hidden, list);
+                    crate::patches::leyline::drop_node(DROP_SHARED.load(Ordering::Acquire), hidden);
+                }
+                row
+            }
+            None => unsafe { original(row, list) },
+        },
+    };
+    append_chat_buttons(row, wrappers)
+}
+
+pub(crate) fn hosted_actions(g: &Gpui, entries: &[ExtensionEntry]) -> Div {
+    let row = g.style(g.flex(g.div()), |style| {
+        style.put(style.layout.align_items, 4u8);
+        style.flex_shrink(0.0);
+    });
+    render_actions(g, row, entries)
+}
+
 unsafe extern "C-unwind" fn append(parent: *mut Div, list: *const [usize; 3]) -> Div {
     // SAFETY: the locator verifies a Div return (indirect in x8 on arm64) and the native action list.
     let original: Append = unsafe { std::mem::transmute(APPEND.load(Ordering::Acquire)) };
@@ -1313,7 +1444,12 @@ pub fn install(image: &Image) -> String {
     let compose = eq_composer_entry as *const () as usize;
     #[cfg(target_arch = "x86_64")]
     let compose = compose as *const () as usize;
-    let append = append as *const () as usize;
+    let append = if let Some(drop) = row.drop_shared {
+        DROP_SHARED.store(drop, Ordering::Release);
+        append_shared as *const () as usize
+    } else {
+        append as *const () as usize
+    };
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     let append = if let Some(layout) = row.children {
         if CHILDREN.set(layout).is_err() {
@@ -1443,10 +1579,16 @@ mod tests {
             let mut pins = Pins::open(&image, "chat_bar");
             pins.address("entry", row.render);
             pins.address("caller", row.caller);
-            let (attach, _) = crate::patches::better_upload_button::attach_row(&image, row.render).unwrap();
-            pins.address("attach_row", attach);
+            if row.drop_shared.is_none() {
+                let (attach, _) = crate::patches::better_upload_button::attach_row(&image, row.render).unwrap();
+                pins.address("attach_row", attach);
+            }
             pins.address("action_row", row.site);
             pins.address("append", row.append);
+            if let Some(drop) = row.drop_shared {
+                pins.address("drop_shared", drop);
+                continue;
+            }
             if let Some(layout) = row.children {
                 pins.pin("children_offset", crate::utils::pins::Offset(layout.field));
                 pins.address("send_vtable", layout.send);
