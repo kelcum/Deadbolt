@@ -698,9 +698,7 @@ impl Engine {
     ) -> Result<(), String> {
         let wanted = source.enabled();
         // A plugin that migrates settings has to run on every start, so its probe is not cached.
-        let migrates = ["migratePlugin", "migrateSetting", "migrateOldSetting"]
-            .iter()
-            .any(|name| source.code.contains(name));
+        let migrates = source.migrates();
         let code_hash = (!source.userplugin && meta_cache.is_some() && !migrates).then(|| meta_hash(&source.code));
         let cached = meta_cache
             .as_deref()

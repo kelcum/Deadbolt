@@ -103,6 +103,7 @@ fn clicked(tag: &[u8]) {
         Some((id, Click::Plugin)) => crate::bridge::dispatch_event(CLICK_EVENT, json!({ "id": id })),
         Some((_, Click::Log)) => crate::components::settings::tabs::equicord::open_notification_log(),
         Some((_, Click::Restart)) => crate::patches::relaunch::request(),
+        Some((_, Click::LeaveSafeMode)) => crate::plugins::safe_mode::leave_and_restart(),
         None => {}
     }
 }

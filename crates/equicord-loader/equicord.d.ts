@@ -1023,6 +1023,9 @@ declare namespace Equicord {
         };
         /** Restarts Phoenix the way the Restart buttons in Equicord's settings do. */
         relaunch?(): void;
+        safeMode?(): { active: boolean; suspect: string | null; plugins: string[]; };
+        enterSafeMode?(): void;
+        leaveSafeMode?(keepOff?: string): void;
         setScreenCover?(owner: "AppLock" | "PanicHide", lines: string[] | null): boolean;
         appLockStatus?(): { configured: boolean; path: string; };
         appLockCheck?(password: string): boolean;

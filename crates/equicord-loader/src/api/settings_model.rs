@@ -12,6 +12,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::home;
+use crate::plugins::safe_mode;
 
 // The longest text a setting holds. Every save rewrites the whole file and the
 // settings UI copies each value on every render.
@@ -189,6 +190,8 @@ pub const CLOUD_KEYS: [(&str, Literal); 3] = [
 ];
 
 static STORE: OnceLock<RwLock<BTreeMap<String, Value>>> = OnceLock::new();
+// What safe mode keeps off for this run, with the value each key has on disk.
+static HELD: RwLock<BTreeMap<String, Value>> = RwLock::new(BTreeMap::new());
 static LISTENERS: RwLock<Vec<fn(&str)>> = RwLock::new(Vec::new());
 // Held by a writer from its change to the end of its file write, so files land
 // in the order of the changes. Readers never take it.
@@ -304,6 +307,7 @@ pub(crate) fn hold_files(dir: &Path) -> Option<fs::File> {
 
 fn save_changed<'a>(
     values: &BTreeMap<String, Value>,
+    held: &BTreeMap<String, Value>,
     changed: impl IntoIterator<Item = &'a str>,
 ) -> std::io::Result<()> {
     let mut unsaved = UNSAVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -318,14 +322,18 @@ fn save_changed<'a>(
     let text = match on_disk {
         Some(mut merged) => {
             for key in keys {
-                match values.get(&key) {
+                match held.get(&key).or_else(|| values.get(&key)) {
                     Some(value) => merged.insert(key, value.clone()),
                     None => merged.remove(&key),
                 };
             }
             text_of(&merged)
         }
-        None => text_of(values),
+        None => {
+            let mut values = values.clone();
+            values.extend(held.clone());
+            text_of(&values)
+        }
     };
     save(&text)?;
     unsaved.clear();
@@ -333,7 +341,7 @@ fn save_changed<'a>(
 }
 
 fn save_logged<'a>(values: &BTreeMap<String, Value>, changed: impl IntoIterator<Item = &'a str> + Clone) {
-    if let Err(err) = save_changed(values, changed.clone()) {
+    if let Err(err) = save_changed(values, &held(), changed.clone()) {
         UNSAVED
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -367,6 +375,49 @@ pub fn get_or(key: &str, default: bool) -> bool {
         .unwrap_or(default)
 }
 
+fn held() -> std::sync::RwLockReadGuard<'static, BTreeMap<String, Value>> {
+    HELD.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn let_go(key: &str) {
+    HELD.write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(key);
+}
+
+pub fn hold_plugins() {
+    let _writer = WRITER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Ok(mut values) = store().write() else { return };
+    let mut held = HELD.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for (key, value) in values.iter_mut() {
+        if *value == true && safe_mode::plugin_of(key).is_some_and(safe_mode::holds) {
+            held.insert(key.clone(), std::mem::replace(value, Value::Bool(false)));
+        }
+    }
+}
+
+pub fn keep_off(name: &str) -> Result<(), String> {
+    let key = format!("plugins.{name}.enabled");
+    let _writer = WRITER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut held = held().clone();
+    held.insert(key.clone(), Value::Bool(false));
+    with_read(|values| save_changed(values, &held, [key.as_str()])).map_err(|err| err.to_string())?;
+    *HELD.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = held;
+    Ok(())
+}
+
+pub fn saved(key: &str) -> Option<Value> {
+    let held = held().get(key).cloned();
+    held.or_else(|| value(key))
+}
+
+pub fn saved_plugins() -> Vec<(String, bool)> {
+    let keys: Vec<String> = with_read(|values| values.keys().chain(held().keys()).cloned().collect());
+    keys.iter()
+        .filter_map(|key| Some((safe_mode::plugin_of(key)?.to_owned(), saved(key)?.as_bool()?)))
+        .collect()
+}
+
 pub fn value(key: &str) -> Option<Value> {
     store().read().ok().and_then(|values| values.get(key).cloned())
 }
@@ -396,6 +447,7 @@ pub(super) fn update(key: &str, change: impl FnOnce(Option<&Value>) -> Option<Va
     }
     values.insert(key.to_owned(), value);
     drop(values);
+    let_go(key);
     with_read(|values| save_logged(values, [key]));
     drop(writer);
     notify(key);
@@ -408,6 +460,7 @@ pub fn remove(key: &str) {
         return;
     }
     drop(values);
+    let_go(key);
     with_read(|values| save_logged(values, [key]));
     drop(writer);
     notify(key);
@@ -425,6 +478,7 @@ pub fn write_quiet(key: &str, value: Option<Value>) {
         None => values.remove(key),
     };
     drop(values);
+    let_go(key);
     with_read(|values| save_logged(values, [key]));
 }
 
@@ -470,23 +524,31 @@ pub fn import<K: AsRef<str>>(json: &Value, keys: impl IntoIterator<Item = (K, Li
         .read()
         .map_err(|_| std::io::Error::other("the settings store is unusable"))?
         .clone();
+    let mut held = held().clone();
     // Any type and size is taken, readers fall back to their default.
     for (key, _) in keys {
         let Some(found) = key.as_ref().split('.').try_fold(settings, |node, part| node.get(part)) else {
             continue;
         };
         fitting += 1;
-        if values.get(key.as_ref()) != Some(found) {
-            values.insert(key.as_ref().to_owned(), found.clone());
+        let name = key.as_ref();
+        if held.get(name).or_else(|| values.get(name)) != Some(found) {
+            if safe_mode::plugin_of(name).is_some_and(safe_mode::holds) {
+                held.insert(name.to_owned(), found.clone());
+                values.insert(name.to_owned(), Value::Bool(false));
+            } else {
+                values.insert(name.to_owned(), found.clone());
+            }
             changed.push(key);
         }
     }
     if changed.is_empty() {
         return Ok(fitting);
     }
-    save_changed(&values, changed.iter().map(AsRef::as_ref))?;
+    save_changed(&values, &held, changed.iter().map(AsRef::as_ref))?;
     if let Ok(mut stored) = store().write() {
         *stored = values;
+        *HELD.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = held;
     }
     drop(writer);
     for key in &changed {
@@ -513,7 +575,7 @@ pub fn export<K: AsRef<str>>(keys: impl IntoIterator<Item = (K, Literal)>) -> Va
             Some(node) if node.is_object() => {
                 crate::log(&format!("settings: {key} is left out, other settings sit under it"))
             }
-            Some(node) => *node = value(key).unwrap_or_else(|| default.value()),
+            Some(node) => *node = saved(key).unwrap_or_else(|| default.value()),
         }
     }
     serde_json::json!({ "settings": settings })
@@ -530,6 +592,7 @@ pub fn toggle(key: &str) -> bool {
     let now = !current;
     values.insert(key.to_owned(), Value::Bool(now));
     drop(values);
+    let_go(key);
     with_read(|values| save_logged(values, [key]));
     drop(writer);
     notify(key);
@@ -542,6 +605,10 @@ pub(crate) mod tests {
 
     // Every test that uses the settings store shares the cached store and EQUICORD_HOME.
     pub(crate) static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    pub(crate) fn release_held() {
+        HELD.write().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
+    }
 
     pub(crate) struct Home {
         path: PathBuf,

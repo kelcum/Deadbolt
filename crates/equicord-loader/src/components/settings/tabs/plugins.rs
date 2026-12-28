@@ -900,7 +900,7 @@ pub(crate) fn plugin_cards_grid(g: &Gpui, plugins: &[&'static Plugin], header_of
         plugins
             .iter()
             .zip(metas.iter())
-            .map(|(p, m)| plugins::resolve_enabled(p.required, p.enabled_by_default, store.get(&m.enabled_key)))
+            .map(|(p, m)| plugins::resolve_enabled(p.required, p.on_by_default(), store.get(&m.enabled_key)))
             .collect::<Vec<bool>>()
     });
     let total_rows = plugins.len().div_ceil(2);
@@ -947,7 +947,7 @@ pub(crate) fn plugin_cards_column(g: &Gpui, plugins: &[&'static Plugin]) -> Div 
         .zip(metas)
         .fold(g.stack(ROW_GAP), |list, (plugin, meta)| {
             let enabled = settings_model::with_read(|store| {
-                plugins::resolve_enabled(plugin.required, plugin.enabled_by_default, store.get(&meta.enabled_key))
+                plugins::resolve_enabled(plugin.required, plugin.on_by_default(), store.get(&meta.enabled_key))
             });
             g.child(list, card_fast(g, plugin, meta, enabled, false))
         })
@@ -2890,7 +2890,7 @@ pub fn render(g: &Gpui) -> Div {
         let flags: Vec<bool> = plugins
             .iter()
             .zip(metas.iter())
-            .map(|(p, m)| plugins::resolve_enabled(p.required, p.enabled_by_default, store.get(&m.enabled_key)))
+            .map(|(p, m)| plugins::resolve_enabled(p.required, p.on_by_default(), store.get(&m.enabled_key)))
             .collect();
         let favs: HashSet<String> = store
             .get(FAVORITES_KEY)

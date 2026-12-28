@@ -40,6 +40,7 @@ static COLLECT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static REWRITE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static EXECUTE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static CONVERT_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static MATCH_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static KIND_OFFSET: AtomicUsize = AtomicUsize::new(0);
 static TRY_ALLOC_FN: AtomicUsize = AtomicUsize::new(0);
 static TABLE_START: AtomicUsize = AtomicUsize::new(0);
@@ -562,6 +563,43 @@ extern "C-unwind" fn convert_detour(
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+type MatchEntry = extern "C-unwind" fn(*mut [usize; 3], *const u8, usize, *const BuiltInCommand);
+
+// The composer turns typed text into a command by trying every entry of Phoenix's own table with this function, which
+// answers with the entry. Ours are tried along with the first one.
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn match_detour(
+    out: *mut [usize; 3],
+    text: *const u8,
+    len: usize,
+    entry: *const BuiltInCommand,
+) {
+    thread_local! {
+        static MATCHED: std::cell::RefCell<Option<Arc<Vec<BuiltInCommand>>>> = const { std::cell::RefCell::new(None) };
+    }
+    // SAFETY: set before the entry is patched.
+    let original: MatchEntry = unsafe { std::mem::transmute(MATCH_TRAMP.load(Ordering::Acquire)) };
+    original(out, text, len, entry);
+    let (start, end) = (TABLE_START.load(Ordering::Relaxed), TABLE_END.load(Ordering::Relaxed));
+    // SAFETY: `out` is the matcher's result, a null entry when the text names another command.
+    if entry as usize != start || unsafe { (*out)[0] } != 0 {
+        return;
+    }
+    let Some(table) = catch_unwind(|| combined_table(start, end)).ok().flatten() else {
+        return;
+    };
+    for ours in &table[(end - start) / BUILT_IN_STRIDE..] {
+        original(out, text, len, ours);
+        // SAFETY: as above.
+        if unsafe { (*out)[0] } != 0 {
+            // The caller reads the entry after this returns.
+            MATCHED.set(Some(table.clone()));
+            return;
+        }
+    }
+}
+
 fn swap_in_combined_table(iter: *mut BuiltInIterHead) -> Option<Arc<Vec<BuiltInCommand>>> {
     let orig_start = TABLE_START.load(Ordering::Relaxed);
     let orig_end = TABLE_END.load(Ordering::Relaxed);
@@ -884,6 +922,70 @@ pub fn locate_converter(image: &Image, execute_fn: usize) -> Result<(usize, i64)
     Ok(converter)
 }
 
+/// Locate the function that matches typed text against one table entry. The composer's resolver calls it, the only
+/// function that walks the table from its start without handing both ends to the collector.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub fn locate_matcher(image: &Image, targets: &Targets) -> Result<usize, String> {
+    let resolvers: BTreeSet<(usize, usize)> = image
+        .lea_refs(targets.table_start)
+        .into_iter()
+        .filter_map(|site| image.function_bounds(site))
+        .filter(|&(from, to)| {
+            !flow::addresses(image, from, to)
+                .iter()
+                .any(|&(_, target)| target > targets.table_start && target <= targets.table_end)
+        })
+        .collect();
+    let mut found = BTreeSet::new();
+    for (from, to) in resolvers {
+        for (_, target) in image.branches(from, to, Callees::CODE_CALLS) {
+            let Some((start, end)) = image.function_bounds(target).filter(|&(start, _)| start == target) else {
+                continue;
+            };
+            if !image.callers(target).iter().all(|site| (from..to).contains(site)) {
+                continue;
+            }
+            let mut read = BTreeSet::new();
+            flow::walk::<()>(image, start, end, |insn, state| {
+                if let Op::Load { mem, size: 8, .. } = insn.op
+                    && let Value::Loaded {
+                        from: Holder::Argument(3),
+                        offset,
+                        ..
+                    } = state.load(mem, 0, 8)
+                {
+                    read.insert(offset);
+                }
+                ControlFlow::Continue(())
+            });
+            if read.contains(&0x10) && read.contains(&0x18) {
+                found.insert(target);
+            }
+        }
+    }
+    let [matcher] = found.into_iter().collect::<Vec<_>>()[..] else {
+        return Err("command matcher not unique".to_owned());
+    };
+    arguments::forwards(image, matcher, 4).map_err(|refusal| refusal.describe("command matcher"))?;
+    Ok(matcher)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn install_matcher(image: &Image, targets: &Targets) -> String {
+    let at = match locate_matcher(image, targets) {
+        Ok(at) => at,
+        Err(err) => return format!("matcher skipped: {err}"),
+    };
+    // SAFETY: `at` takes `(out, text ptr, text len, entry)` as plain C arguments and returns nothing that is read.
+    match unsafe { Hook::install(at, match_detour as *const () as usize, &MATCH_TRAMP) } {
+        Ok(hook) => {
+            std::mem::forget(hook);
+            format!("matcher hooked at {:#x}", at - image.base)
+        }
+        Err(err) => format!("matcher hook skipped: {err}"),
+    }
+}
+
 pub fn install(image: &Image) -> String {
     let targets = match locate(image) {
         Ok(found) => found,
@@ -912,6 +1014,8 @@ pub fn install(image: &Image) -> String {
             return format!("commands: hook failed: {err}");
         }
     };
+    #[cfg(target_arch = "x86_64")]
+    let collect_status = format!("{collect_status}; {}", install_matcher(image, &targets));
 
     match locate_executor(image) {
         Ok((rewrite_fn, try_alloc, execute_fn)) => {
@@ -1004,6 +1108,69 @@ mod tests {
             pins.pin("table", Address(found.table_start - image.base));
             pins.pin("function", Address(found.collect_fn - image.base));
         }
+    }
+
+    #[test]
+    fn locates_the_matcher_that_opens_command_mode() {
+        let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let targets = locate(&image).expect("commands locator should resolve");
+        let matcher = locate_matcher(&image, &targets).expect("command matcher should resolve");
+        eprintln!("matcher {:#x}", matcher - image.base);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn typed_text_opens_plugin_commands_next_to_the_built_in_ones() {
+        extern "C-unwind" fn matches(out: *mut [usize; 3], text: *const u8, len: usize, entry: *const BuiltInCommand) {
+            unsafe {
+                let entry = &*entry;
+                let text = std::slice::from_raw_parts(text, len);
+                let name = std::slice::from_raw_parts(entry.name_ptr, entry.name_len);
+                let rest = text.strip_prefix(name).filter(|rest| rest.first().is_none_or(|&byte| byte == b' '));
+                *out = rest.map_or([0; 3], |rest| [&raw const *entry as usize, rest.as_ptr() as usize, rest.len()]);
+            }
+        }
+        let entry = |name: &'static str| BuiltInCommand {
+            gate_lo: 0,
+            gate_hi: 0,
+            name_ptr: name.as_ptr(),
+            name_len: name.len(),
+            desc_key_ptr: name.as_ptr(),
+            desc_key_len: 0,
+            desc_ptr: name.as_ptr(),
+            desc_len: 0,
+            options_ptr: std::ptr::null(),
+            options_len: 0,
+            flags: 1,
+        };
+        let table = [entry("shrug"), entry("me")];
+        let ends = table.as_ptr_range();
+        let command = serde_json::json!({ "description": "Test." });
+        assert!(commands::register("MatchTest", "matchtest", &command));
+        CACHED.lock().unwrap().take();
+        TABLE_START.store(ends.start as usize, Ordering::Relaxed);
+        TABLE_END.store(ends.end as usize, Ordering::Relaxed);
+        MATCH_TRAMP.store(matches as *const () as usize, Ordering::Release);
+        let resolve = |text: &str, at: usize| {
+            let mut out = [0; 3];
+            match_detour(&mut out, text.as_ptr(), text.len(), &table[at]);
+            (out[0] != 0).then(|| {
+                let entry = unsafe { &*(out[0] as *const BuiltInCommand) };
+                let name = unsafe { std::slice::from_raw_parts(entry.name_ptr, entry.name_len) };
+                (String::from_utf8(name.to_vec()).unwrap(), out[2])
+            })
+        };
+        assert_eq!(resolve("matchtest ", 0), Some(("matchtest".to_owned(), 1)));
+        assert_eq!(resolve("matchtest a b", 0), Some(("matchtest".to_owned(), 4)));
+        assert_eq!(resolve("matchtest ", 1), None);
+        assert_eq!(resolve("shrug", 0), Some(("shrug".to_owned(), 0)));
+        assert_eq!(resolve("matchtests", 0), None);
+        TABLE_START.store(0, Ordering::Relaxed);
+        TABLE_END.store(0, Ordering::Relaxed);
+        CACHED.lock().unwrap().take();
+        commands::clear_owner("MatchTest");
     }
 
     #[test]

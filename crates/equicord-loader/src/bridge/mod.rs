@@ -231,6 +231,17 @@ impl Source {
     fn enabled(&self) -> bool {
         plugins::is_enabled(&self.name, self.required, self.enabled)
     }
+
+    fn migrates(&self) -> bool {
+        ["migratePlugin", "migrateSetting", "migrateOldSetting"]
+            .iter()
+            .any(|name| self.code.contains(name))
+    }
+
+    // Running a plugin's code can move its settings, and safe mode must leave those as they are.
+    fn runs_in_safe_mode(&self) -> bool {
+        plugins::safe_mode::is_core(&self.name) || !self.userplugin && !self.migrates()
+    }
 }
 
 static TASKS: Mutex<Option<Sender<Task>>> = Mutex::new(None);
@@ -934,7 +945,10 @@ pub fn start() {
                 Ok(engine) => engine,
                 Err(err) => return log(&format!("plugins: the JS engine could not start: {err}")),
             };
-            let list = sources();
+            let mut list = sources();
+            if plugins::safe_mode::active() {
+                list.retain(Source::runs_in_safe_mode);
+            }
             let has_userplugins = list.iter().any(|s| s.userplugin && !s.patches.is_empty());
             let host = has_userplugins.then(Image::host).flatten();
             #[cfg(feature = "quickjs")]

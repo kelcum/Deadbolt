@@ -44,6 +44,7 @@ static BODY: AtomicUsize = AtomicUsize::new(0);
 static STATIC_BYTES: OnceLock<rest::StaticBytesVtable> = OnceLock::new();
 static LAYOUT: OnceLock<&'static rest::Layout> = OnceLock::new();
 static CANCELLED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+static COMMAND_SENDS: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 
 enum SendState {
     Pending,
@@ -131,13 +132,7 @@ extern "C-unwind" fn create(out: usize, text: *const u8, len: usize, nonce: u64)
         }
         Ok(Some(Verdict::Drop)) => {
             // The echo is built after this call, so the outbox fails the send instead.
-            if let Ok(mut cancelled) = CANCELLED.lock() {
-                if cancelled.len() == 64 {
-                    cancelled.remove(0);
-                }
-                cancelled.push((channel, nonce));
-            }
-            log("messages: a plugin cancelled a send");
+            cancel(channel, nonce, content);
             original(out, text, len, nonce)
         }
         _ => original(out, text, len, nonce),
@@ -209,13 +204,7 @@ extern "C-unwind" fn eq_messages_create_detour(text: *const u8, len: usize, nonc
             }
         }
         Ok(Some(Verdict::Drop)) => {
-            if let Ok(mut cancelled) = CANCELLED.lock() {
-                if cancelled.len() == 64 {
-                    cancelled.remove(0);
-                }
-                cancelled.push((channel, nonce));
-            }
-            log("messages: a plugin cancelled a send");
+            cancel(channel, nonce, content);
             call(text, len)
         }
         _ => call(text, len),
@@ -229,15 +218,59 @@ extern "C-unwind" fn inlined_create(out: usize, text: *const u8, len: usize, non
     create(out, text, len, nonce)
 }
 
+fn runs_command(content: &str) -> bool {
+    content
+        .trim_start()
+        .strip_prefix('/')
+        .and_then(|text| text.split_whitespace().next())
+        .is_some_and(crate::plugin_api::commands::has_command)
+}
+
+fn remember(list: &Mutex<Vec<(u64, u64)>>, target: (u64, u64)) {
+    if let Ok(mut list) = list.lock() {
+        if list.len() == 64 {
+            list.remove(0);
+        }
+        list.push(target);
+    }
+}
+
+fn cancel(channel: u64, nonce: u64, content: &str) {
+    if runs_command(content) {
+        remember(&COMMAND_SENDS, (channel, nonce));
+    }
+    remember(&CANCELLED, (channel, nonce));
+    log("messages: a plugin cancelled a send");
+}
+
+fn take_command_send(target: (u64, u64)) -> bool {
+    COMMAND_SENDS.lock().is_ok_and(|mut sends| {
+        let at = sends.iter().position(|&send| send == target);
+        at.map(|at| sends.remove(at)).is_some()
+    })
+}
+
+// The failed echo keeps its nonce as its id, and Phoenix marks it only after the outbox answers.
+fn remove_failed_command((channel, nonce): (u64, u64)) {
+    if !take_command_send((channel, nonce)) {
+        return;
+    }
+    std::thread::spawn(move || {
+        for wait in [50, 350, 1200] {
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            if let Err(err) = gateway::remove_message(channel, nonce) {
+                return log(&format!("messages: a command's own message stays: {err}"));
+            }
+            crate::plugin_api::notifications::wake();
+        }
+    });
+}
+
 fn defer_send(channel: u64, nonce: u64, content: &str) -> bool {
     if LAYOUT.get().is_none() || !gateway::has_before("equicord:send") {
         return false;
     }
-    let command = content
-        .trim_start()
-        .strip_prefix('/')
-        .and_then(|text| text.split_whitespace().next())
-        .is_some_and(crate::plugin_api::commands::has_command);
+    let command = runs_command(content);
     let Ok(mut recent) = NATIVE_SENDS.lock() else {
         return false;
     };
@@ -403,6 +436,7 @@ fn cancelled_post() -> bool {
     };
     if CANCELLED.lock().is_ok_and(|cancelled| cancelled.contains(&target)) {
         log("messages: blocked a cancelled send");
+        remove_failed_command(target);
         return true;
     }
     false
@@ -651,6 +685,9 @@ extern "C" fn edit(
             });
             if is_cancelled {
                 log("messages: refused cancelled send at HTTP layer");
+                if let (Some(channel), Some(nonce)) = (ch_u64, nonce) {
+                    remove_failed_command((channel, nonce));
+                }
                 out.write([&REFUSED as *const FutureVtable as usize; 2]);
                 return true;
             }
@@ -1370,6 +1407,22 @@ mod tests {
 
     use crate::utils::image::testing::load;
     use crate::utils::pins::{Index, Offset, Pins};
+
+    #[test]
+    fn only_a_cancelled_command_is_removed_from_the_chat() {
+        use super::{cancel, take_command_send};
+        let command = serde_json::json!({ "description": "Test." });
+        assert!(crate::plugin_api::commands::register("CancelTest", "canceltest", &command));
+        cancel(1, 701, "/canceltest now");
+        cancel(1, 702, "a message another plugin stopped");
+        cancel(1, 703, "/shrug");
+        crate::plugin_api::commands::clear_owner("CancelTest");
+        assert!(!take_command_send((2, 701)));
+        assert!(take_command_send((1, 701)));
+        assert!(!take_command_send((1, 701)));
+        assert!(!take_command_send((1, 702)));
+        assert!(!take_command_send((1, 703)));
+    }
 
     #[test]
     fn upload_events_follow_the_message_nonce_and_actual_attachments() {
