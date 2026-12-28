@@ -41,6 +41,7 @@ static POST_NONCE: AtomicUsize = AtomicUsize::new(0);
 static SEND_BYTES: AtomicUsize = AtomicUsize::new(0);
 static LOCAL_DELETE: AtomicUsize = AtomicUsize::new(0);
 static POST_CLIENT: AtomicUsize = AtomicUsize::new(usize::MAX);
+static DISCARD_SEND: AtomicUsize = AtomicUsize::new(0);
 static BODY: AtomicUsize = AtomicUsize::new(0);
 static STATIC_BYTES: OnceLock<rest::StaticBytesVtable> = OnceLock::new();
 static LAYOUT: OnceLock<&'static rest::Layout> = OnceLock::new();
@@ -252,9 +253,9 @@ fn take_command_send(target: (u64, u64)) -> bool {
     })
 }
 
-fn remove_failed_command((channel, nonce): (u64, u64)) {
+fn remove_failed_command((channel, nonce): (u64, u64)) -> bool {
     if !take_command_send((channel, nonce)) {
-        return;
+        return false;
     }
     std::thread::spawn(move || {
         for wait in [50, 350, 1200] {
@@ -265,6 +266,7 @@ fn remove_failed_command((channel, nonce): (u64, u64)) {
             crate::plugin_api::notifications::wake();
         }
     });
+    true
 }
 
 fn defer_send(channel: u64, nonce: u64, content: &str) -> bool {
@@ -405,9 +407,10 @@ extern "C-unwind" fn post(future: usize, cx: usize) -> usize {
     let _restore = Restore(&POST, POST.replace(future));
     let polled = original(future, cx);
     if let Some((client, channel, nonce)) = FAILED_COMMAND.take() {
-        let delete: extern "C-unwind" fn(usize, u64, u64) =
-            unsafe { std::mem::transmute(LOCAL_DELETE.load(Ordering::Acquire)) };
-        delete(client, channel, nonce);
+        let discard: extern "C-unwind" fn(usize, u64, u64, bool) -> bool =
+            unsafe { std::mem::transmute(DISCARD_SEND.load(Ordering::Acquire)) };
+        let discarded = discard(client, channel, nonce, true);
+        log(&format!("messages: discarded a command's failed send: {discarded}"));
     }
     polled
 }
@@ -444,9 +447,7 @@ fn cancelled_post() -> bool {
     if CANCELLED.lock().is_ok_and(|cancelled| cancelled.contains(&target)) {
         log("messages: blocked a cancelled send");
         let client = POST_CLIENT.load(Ordering::Acquire);
-        if client == usize::MAX {
-            remove_failed_command(target);
-        } else if take_command_send(target) {
+        if remove_failed_command(target) && client != usize::MAX {
             // SAFETY: the outbox future holds its client until its poll is over.
             let client = unsafe { ((future + client) as *const usize).read_unaligned() };
             FAILED_COMMAND.set(Some((client, target.0, target.1)));
@@ -1220,6 +1221,42 @@ fn shared_client(image: &Image, post: usize, channel: usize, nonce: usize, local
         .then_some(client)
 }
 
+fn locate_discard_send(image: &Image, local_delete: usize) -> Option<usize> {
+    if image.arm64 {
+        return None;
+    }
+    let functions_calling = |target: usize| {
+        image
+            .callers(target)
+            .into_iter()
+            .filter_map(|site| image.function_start(site))
+            .collect::<Vec<_>>()
+    };
+    let deletes = functions_calling(local_delete);
+    let mut found = Vec::new();
+    for wrapper in image.find_code(b"\x41\xb1\x01\xe9")? {
+        let Some(offset) = image.try_read_i32(wrapper + 4) else {
+            continue;
+        };
+        let target = (wrapper + 8).wrapping_add_signed(offset as isize);
+        if image.function_start(target) == Some(target)
+            && functions_calling(wrapper).iter().any(|start| deletes.contains(start))
+        {
+            found.push(target);
+        }
+    }
+    let sends: Vec<usize> = image
+        .functions_in_file(b"ops\\outbox.rs")
+        .into_iter()
+        .map(|(start, _)| start)
+        .collect();
+    found.retain(|target| sends.contains(target));
+    match found[..] {
+        [target] => Some(target),
+        _ => None,
+    }
+}
+
 extern "C-unwind" fn local_delete_detour(client: usize, channel_id: u64, message_id: u64) {
     let keep = catch_unwind(AssertUnwindSafe(|| {
         let data = json!({
@@ -1420,7 +1457,9 @@ pub fn install(image: &Image) -> String {
     if let Some(addr) = local_delete {
         if let Ok((post_at, _, _, channel, nonce)) = outbox
             && let Some(client) = shared_client(image, post_at, channel, nonce, addr)
+            && let Some(discard) = locate_discard_send(image, addr)
         {
+            DISCARD_SEND.store(discard, Ordering::Release);
             POST_CLIENT.store(client, Ordering::Release);
         }
         hooks.push((addr, local_delete_detour as *const () as usize, &LOCAL_DELETE));
@@ -1695,6 +1734,10 @@ mod tests {
         println!("client at {client:x?}, channel at {channel:#x}, nonce at {nonce:#x}");
         assert_eq!(client, Some(channel - 8));
         assert_eq!(super::shared_client(&image, post, channel, nonce, flag), None);
+        let discard = super::locate_discard_send(&image, delete).unwrap();
+        println!("discard at {:#x}", discard - image.base);
+        assert!(image.callees(discard, crate::utils::image::Callees::DIRECT_AND_SLOT_CALLS).len() >= 10);
+        assert_eq!(super::locate_discard_send(&image, flag), None);
     }
 
     #[test]
