@@ -238,7 +238,6 @@ impl Source {
             .any(|name| self.code.contains(name))
     }
 
-    // Running a plugin's code can move its settings, and safe mode must leave those as they are.
     fn runs_in_safe_mode(&self) -> bool {
         plugins::safe_mode::is_core(&self.name) || !self.userplugin && !self.migrates()
     }

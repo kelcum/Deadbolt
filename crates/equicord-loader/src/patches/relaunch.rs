@@ -44,6 +44,7 @@ pub fn request() {
     if REQUESTED.swap(true, Ordering::Relaxed) {
         return;
     }
+    crate::plugins::safe_mode::restarting();
     // SAFETY: the native button callback runs on Phoenix's message loop.
     let ui_thread = unsafe { GetCurrentThreadId() };
     // Starting a child on the UI thread can re-enter GPUI's event dispatch.
@@ -99,6 +100,7 @@ pub fn request() {
     if REQUESTED.swap(true, Ordering::Relaxed) {
         return;
     }
+    crate::plugins::safe_mode::restarting();
     let ld_preload = std::env::var_os("LD_PRELOAD");
     let mut command = std::process::Command::new("/bin/sh");
     command
@@ -141,6 +143,7 @@ pub fn request() {
     if REQUESTED.swap(true, Ordering::Relaxed) {
         return;
     }
+    crate::plugins::safe_mode::restarting();
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(error) => {

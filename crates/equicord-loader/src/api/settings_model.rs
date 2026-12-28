@@ -190,7 +190,6 @@ pub const CLOUD_KEYS: [(&str, Literal); 3] = [
 ];
 
 static STORE: OnceLock<RwLock<BTreeMap<String, Value>>> = OnceLock::new();
-// What safe mode keeps off for this run, with the value each key has on disk.
 static HELD: RwLock<BTreeMap<String, Value>> = RwLock::new(BTreeMap::new());
 static LISTENERS: RwLock<Vec<fn(&str)>> = RwLock::new(Vec::new());
 // Held by a writer from its change to the end of its file write, so files land

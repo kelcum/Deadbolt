@@ -20,7 +20,8 @@ const CORE: [&str; 6] = [
     "Settings",
 ];
 const FAILED_STARTS: u64 = 2;
-const SETTLED: Duration = Duration::from_secs(15);
+const SETTLED: Duration = Duration::from_secs(35);
+const SLOWEST: u32 = 60;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static STATE: Mutex<()> = Mutex::new(());
@@ -92,7 +93,6 @@ fn suspect(state: &Value) -> Option<String> {
     added.next().filter(|_| added.next().is_none())
 }
 
-// A second start while Discord runs only hands over its link and quits, so it is no failed start.
 fn first_running() -> bool {
     let path = file("lock");
     let _ = fs::create_dir_all(path.with_file_name(""));
@@ -125,6 +125,12 @@ pub fn boot() {
     begin(first_running());
     std::thread::spawn(|| {
         std::thread::sleep(SETTLED);
+        for _ in 0..SLOWEST {
+            if discord_settled() {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
         loop {
             match notifications::on_app(|_| {
                 std::thread::spawn(settled);
@@ -135,6 +141,17 @@ pub fn boot() {
             }
         }
     });
+}
+
+fn stable(state: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(state).map_or(true, |state| state["stable"] != false)
+}
+
+fn discord_settled() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| fs::read(exe.parent()?.parent()?.join("phoenix/boot-state")).ok())
+        .is_none_or(|state| stable(&state))
 }
 
 fn started_well() {
@@ -203,6 +220,12 @@ pub fn leave() -> Result<(), String> {
         state["failedStarts"] = json!(0);
     })
     .map(drop)
+}
+
+pub fn restarting() {
+    if let Err(err) = change(|state| state["failedStarts"] = json!(0)) {
+        log(&err);
+    }
 }
 
 pub fn leave_and_restart() {
@@ -297,6 +320,24 @@ pub(crate) mod tests {
         assert_eq!((&read()["active"], &read()["failedStarts"]), (&json!(false), &json!(0)));
         settings_model::remove(FLAG);
         settings_model::remove("plugins.SafeTestNew.enabled");
+    }
+
+    #[test]
+    fn a_start_is_good_once_discord_calls_it_stable() {
+        assert!(!stable(br#"{"schema":1,"attempts":1,"stable":false}"#));
+        assert!(stable(br#"{"schema":1,"attempts":0,"stable":true}"#));
+        assert!(stable(b""));
+    }
+
+    #[test]
+    fn a_restart_from_deadbolt_is_no_failed_start() {
+        let _home = Home::new("safe-mode-restart");
+        begin(true);
+        begin(true);
+        restarting();
+        begin(true);
+        assert!(!active());
+        assert_eq!(read()["failedStarts"], 1);
     }
 
     #[test]

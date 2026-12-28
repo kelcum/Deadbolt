@@ -202,7 +202,6 @@ pub(crate) const LOCAL_QUEUE: usize = 64;
 
 enum LocalEvent {
     Gateway(&'static str, String),
-    // Plugins do not see it.
     Direct(&'static str, String),
     MessagePatch {
         channel_id: String,
@@ -255,7 +254,6 @@ pub fn dispatch_local(event: &str, data: &str) -> Result<(), String> {
     enqueue_local_event(LocalEvent::Gateway(event, data.to_owned()))
 }
 
-/// Takes a message out of the chat without telling any plugin, so a logger does not keep it.
 pub fn remove_message(channel_id: u64, message_id: u64) -> Result<(), String> {
     let data = serde_json::json!({ "id": message_id.to_string(), "channel_id": channel_id.to_string() });
     enqueue_local_event(LocalEvent::Direct("MESSAGE_DELETE", data.to_string()))
