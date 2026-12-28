@@ -1284,5 +1284,28 @@
             "for": "k3"
         },
         "imageHash": "32d97c4726eefcc4"
+    },
+    {
+        "id": "841b47cd9eb86f9c",
+        "users": ["195516525631897600"],
+        "name": "Nightfall",
+        "colors": ["#d6caff", "#6250a4"],
+        "image": "841b47cd9eb86f9c.webp",
+        "imageType": "image/webp",
+        "design": {
+            "shape": "none",
+            "background": "gradient",
+            "effects": [],
+            "speed": 1,
+            "zoom": 1,
+            "x": 0,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "Nightfall",
+            "for": "k3"
+        },
+        "imageHash": "11d091386fbee644"
     }
 ]

@@ -36,6 +36,7 @@ import img_166fe28fc2c180a4 from "file://166fe28fc2c180a4.png?base64";
 import img_303af8f410632e09 from "file://303af8f410632e09.gif?base64";
 import img_325f003d51f83165 from "file://325f003d51f83165.gif?base64";
 import img_390d4897f131034b from "file://390d4897f131034b.gif?base64";
+import img_841b47cd9eb86f9c from "file://841b47cd9eb86f9c.webp?base64";
 import img_1725e154d57b5463 from "file://1725e154d57b5463.jpg?base64";
 import img_7828a0d7dc3f810b from "file://7828a0d7dc3f810b.webp?base64";
 import img_65727ab54f2ac6f1 from "file://65727ab54f2ac6f1.webp?base64";
@@ -445,5 +446,12 @@ export const requestedBadges: RequestedBadgeEntry[] = [
         name: "X",
         image: `data:image/gif;base64,${img_01ffc35793ef57eb}`,
         design: { shape: "none", background: "none", colors: [0xd0d8df, 0x384044, 0xbed9db, 0x72ced5], effects: [], speed: 1, zoom: 1.5, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "841b47cd9eb86f9c",
+        users: ["195516525631897600"],
+        name: "Nightfall",
+        image: `data:image/webp;base64,${img_841b47cd9eb86f9c}`,
+        design: { shape: "none", background: "gradient", colors: [0xd6caff, 0x6250a4], effects: [], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
     },
 ];
