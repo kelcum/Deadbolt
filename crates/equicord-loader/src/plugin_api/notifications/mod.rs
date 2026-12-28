@@ -376,6 +376,7 @@ pub fn show_clicking(data: &Value, click: card::Click) -> Option<u64> {
     let id = next_id();
     let style = settings_model::value("notifications.useNative");
     let native = toast.is_none()
+        && !matches!(click, card::Click::LeaveSafeMode)
         && desktop::available()
         && match style.as_ref().and_then(Value::as_str) {
             Some("always") => true,
