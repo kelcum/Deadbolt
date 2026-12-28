@@ -482,7 +482,7 @@ fn badge_card(g: &Gpui, mine: &[badges::ProfileBadge]) -> Div {
             None,
             &[
                 ("\u{2003}\u{2002}Design a badge", artwork::PAINTBRUSH, design_badge),
-                ("Your badges", "icons/Settings.svg", arrange_badges),
+                ("\u{2003}\u{2002}Your badges", "icons/Settings.svg", arrange_badges),
                 ("Join the server\u{2002}\u{2003}", "icons/LinkExternalSmall.svg", invite),
             ],
         ),

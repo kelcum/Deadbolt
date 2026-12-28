@@ -1,5 +1,4 @@
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore } from "@api/Stores";
 import { registerStyle, unregisterStyle } from "@api/Styles";
 import { DeadboltDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
@@ -130,12 +129,8 @@ function endPreview() {
 function paint() {
     if (!active || !settings.store.applied && !previewing) return void unregisterStyle(ID);
     const channel = equicord.stores.activeChannelId();
-    const guild = channel && ChannelStore.getChannel(channel)?.guild_id;
-    const marks = [
-        channel && `:is(#ch, #dm-item)[data-native-key="${channel}"]::before { content: ""; position: absolute; left: 0px; top: 6px; bottom: 6px; width: 2px; border-radius: 1px; background: #b6c0cb; }`,
-        guild && `#guild[data-native-key="${guild}"] { border: 1px solid #b6c0cb; border-radius: 14px; }`,
-    ].filter(Boolean);
-    registerStyle(ID, `${LOOK}${marks.length ? `.theme-dark {\n${marks.join("\n")}\n}` : ""}`);
+    const mark = channel ? `.theme-dark { :is(#ch, #dm-item)[data-native-key="${channel}"]::before { content: ""; position: absolute; left: 0px; top: 6px; bottom: 6px; width: 2px; border-radius: 1px; background: #b6c0cb; } }` : "";
+    registerStyle(ID, LOOK + mark);
 }
 
 definePlugin({
