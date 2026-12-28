@@ -1590,6 +1590,7 @@ fn render_active_modal(g: &Gpui, _title: &str) -> Div {
         let mut footer = g.style(g.flex(g.div()), |style| {
             style.put(style.layout.align_items, CENTER);
             style.put(style.layout.justify_content, FLEX_END);
+            style.put(style.layout.flex_wrap, 1u8);
             style.px::<2>(style.layout.gap, 10.0);
             style.px::<1>(style.layout.padding, 10.0);
             style.px::<1>(style.layout.border_widths, 1.0);
