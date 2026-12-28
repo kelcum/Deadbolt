@@ -40,6 +40,7 @@ static POST_CHANNEL: AtomicUsize = AtomicUsize::new(0);
 static POST_NONCE: AtomicUsize = AtomicUsize::new(0);
 static SEND_BYTES: AtomicUsize = AtomicUsize::new(0);
 static LOCAL_DELETE: AtomicUsize = AtomicUsize::new(0);
+static POST_CLIENT: AtomicUsize = AtomicUsize::new(usize::MAX);
 static BODY: AtomicUsize = AtomicUsize::new(0);
 static STATIC_BYTES: OnceLock<rest::StaticBytesVtable> = OnceLock::new();
 static LAYOUT: OnceLock<&'static rest::Layout> = OnceLock::new();
@@ -67,6 +68,7 @@ static ROUTES: Interner = Interner::new("rewritten message routes", MOST_ROUTES,
 thread_local! {
     static FUTURE: Cell<usize> = const { Cell::new(0) };
     static POST: Cell<usize> = const { Cell::new(0) };
+    static FAILED_COMMAND: Cell<Option<(usize, u64, u64)>> = const { Cell::new(None) };
 }
 
 #[cfg(not(target_arch = "aarch64"))]
@@ -401,7 +403,13 @@ unsafe fn send_fields(future: usize, channel: u64, data: &mut Value) {
 extern "C-unwind" fn post(future: usize, cx: usize) -> usize {
     let original: Lookup = unsafe { std::mem::transmute(OUTBOX.load(Ordering::Acquire)) };
     let _restore = Restore(&POST, POST.replace(future));
-    original(future, cx)
+    let polled = original(future, cx);
+    if let Some((client, channel, nonce)) = FAILED_COMMAND.take() {
+        let delete: extern "C-unwind" fn(usize, u64, u64) =
+            unsafe { std::mem::transmute(LOCAL_DELETE.load(Ordering::Acquire)) };
+        delete(client, channel, nonce);
+    }
+    polled
 }
 
 // Answering "send_fail_100" makes the outbox fail the POST with Phoenix's own error.
@@ -435,7 +443,14 @@ fn cancelled_post() -> bool {
     };
     if CANCELLED.lock().is_ok_and(|cancelled| cancelled.contains(&target)) {
         log("messages: blocked a cancelled send");
-        remove_failed_command(target);
+        let client = POST_CLIENT.load(Ordering::Acquire);
+        if client == usize::MAX {
+            remove_failed_command(target);
+        } else if take_command_send(target) {
+            // SAFETY: the outbox future holds its client until its poll is over.
+            let client = unsafe { ((future + client) as *const usize).read_unaligned() };
+            FAILED_COMMAND.set(Some((client, target.0, target.1)));
+        }
         return true;
     }
     false
@@ -1011,7 +1026,7 @@ fn inlined_sends(image: &Image, poll: usize, create: usize, channel: usize) -> R
     Ok((own_out, sites, unknown))
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum FlagKey {
     Index(u8),
     Name(usize),
@@ -1160,6 +1175,49 @@ fn post_poll(
     })
     .ok_or("messages: outbox channel and nonce offsets missing")?;
     Ok((start, lookup, index, channel, nonce))
+}
+
+fn shared_client(image: &Image, post: usize, channel: usize, nonce: usize, local_delete: usize) -> Option<usize> {
+    let calls = |at: usize| {
+        let mut calls = Vec::new();
+        if let Some((start, end)) = image.function_bounds(at) {
+            flow::walk::<()>(image, start, end, |insn, state| {
+                let target = match insn.op {
+                    Op::Call(Target::Direct(at)) => Some(at),
+                    Op::Call(Target::Slot(slot)) => image.slot(slot, Slots::InCode),
+                    _ => None,
+                };
+                calls.extend(target.map(|target| (target, [0, 1, 2].map(|index| state.argument(index)))));
+                ControlFlow::Continue(())
+            });
+        }
+        calls
+    };
+    let held = |value: flow::Value| match value {
+        flow::Value::Loaded {
+            from: Holder::Argument(0),
+            offset,
+            size: 8,
+        } => usize::try_from(offset).ok(),
+        _ => None,
+    };
+    let given = |at: usize| {
+        calls(at)
+            .into_iter()
+            .filter(|(_, arguments)| arguments[0] == flow::Value::Argument(0))
+            .map(|(target, _)| target)
+    };
+    let sends = calls(post);
+    let client = sends.iter().find_map(|&(_, [client, to, id])| {
+        held(client).filter(|_| held(to) == Some(channel) && held(id) == Some(nonce))
+    })?;
+    let takes_client: Vec<usize> = given(local_delete)
+        .flat_map(|at| std::iter::once(at).chain(given(at)))
+        .collect();
+    sends
+        .iter()
+        .any(|&(at, [value, ..])| held(value) == Some(client) && takes_client.contains(&at))
+        .then_some(client)
 }
 
 extern "C-unwind" fn local_delete_detour(client: usize, channel_id: u64, message_id: u64) {
@@ -1332,7 +1390,8 @@ pub fn install(image: &Image) -> String {
     );
     let mut hooks = vec![(create_at, create_entry, &CREATE), (poll_at, poll_entry, &POLL)];
     let edits = native.layout();
-    let cancellation = match outbox(image) {
+    let outbox = outbox(image);
+    let cancellation = match outbox.clone() {
         Ok((post_at, flag_at, send_fail, post_channel, post_nonce)) => {
             let detour = match send_fail {
                 FlagKey::Index(index) => {
@@ -1359,6 +1418,11 @@ pub fn install(image: &Image) -> String {
     }
     let local_delete = locate_local_delete(image).ok();
     if let Some(addr) = local_delete {
+        if let Ok((post_at, _, _, channel, nonce)) = outbox
+            && let Some(client) = shared_client(image, post_at, channel, nonce, addr)
+        {
+            POST_CLIENT.store(client, Ordering::Release);
+        }
         hooks.push((addr, local_delete_detour as *const () as usize, &LOCAL_DELETE));
     }
     // SAFETY: each target starts a function with the ABI of its detour, and this runs before Phoenix has a thread.
@@ -1387,7 +1451,10 @@ pub fn install(image: &Image) -> String {
         Err(err) => log(&err),
     }
     let del_suffix = local_delete
-        .map(|a| format!(" (local_delete={:#x})", a - image.base))
+        .map(|a| {
+            let clears = POST_CLIENT.load(Ordering::Relaxed) != usize::MAX;
+            format!(" (local_delete={:#x}, clears commands: {clears})", a - image.base)
+        })
         .unwrap_or_default();
     match edits {
         Ok(_) => format!(
@@ -1615,6 +1682,19 @@ mod tests {
         assert_eq!(out[1], 0);
         let text = unsafe { std::slice::from_raw_parts(out[2] as *const u8, out[3] as usize) };
         assert_eq!(text, b"Cancelled by a plugin");
+    }
+
+    #[test]
+    fn a_failed_command_is_cleared_with_the_outbox_client() {
+        let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let (post, flag, _, channel, nonce) = super::outbox(&image).unwrap();
+        let delete = super::locate_local_delete(&image).unwrap();
+        let client = super::shared_client(&image, post, channel, nonce, delete);
+        println!("client at {client:x?}, channel at {channel:#x}, nonce at {nonce:#x}");
+        assert_eq!(client, Some(channel - 8));
+        assert_eq!(super::shared_client(&image, post, channel, nonce, flag), None);
     }
 
     #[test]
