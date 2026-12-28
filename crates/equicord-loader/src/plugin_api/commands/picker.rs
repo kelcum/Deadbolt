@@ -41,6 +41,9 @@ static REWRITE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static EXECUTE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static CONVERT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static MATCH_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static NAME_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static BUILT_IN_FN: AtomicUsize = AtomicUsize::new(0);
+static NAME_OFFSET: AtomicUsize = AtomicUsize::new(0);
 static KIND_OFFSET: AtomicUsize = AtomicUsize::new(0);
 static TRY_ALLOC_FN: AtomicUsize = AtomicUsize::new(0);
 static TABLE_START: AtomicUsize = AtomicUsize::new(0);
@@ -566,8 +569,6 @@ extern "C-unwind" fn convert_detour(
 #[cfg(target_arch = "x86_64")]
 type MatchEntry = extern "C-unwind" fn(*mut [usize; 3], *const u8, usize, *const BuiltInCommand);
 
-// The composer turns typed text into a command by trying every entry of Phoenix's own table with this function, which
-// answers with the entry. Ours are tried along with the first one.
 #[cfg(target_arch = "x86_64")]
 extern "C-unwind" fn match_detour(
     out: *mut [usize; 3],
@@ -593,11 +594,72 @@ extern "C-unwind" fn match_detour(
         original(out, text, len, ours);
         // SAFETY: as above.
         if unsafe { (*out)[0] } != 0 {
-            // The caller reads the entry after this returns.
             MATCHED.set(Some(table.clone()));
             return;
         }
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+unsafe extern "C" fn built_in_name_entry() {
+    #[cfg(windows)]
+    core::arch::naked_asm!(
+        "sub rsp, 56",
+        "mov [rsp + 48], rcx",
+        "call qword ptr [rip + {original}]",
+        "test rax, rax",
+        "jne 2f",
+        "mov rcx, [rsp + 48]",
+        "lea rdx, [rsp + 32]",
+        "call {ours}",
+        "mov rax, [rsp + 32]",
+        "mov rdx, [rsp + 40]",
+        "2:",
+        "add rsp, 56",
+        "ret",
+        original = sym NAME_TRAMP,
+        ours = sym our_built_in_name,
+    );
+    #[cfg(not(windows))]
+    core::arch::naked_asm!(
+        "sub rsp, 24",
+        "mov [rsp + 16], rdi",
+        "call qword ptr [rip + {original}]",
+        "test rax, rax",
+        "jne 2f",
+        "mov rdi, [rsp + 16]",
+        "mov rsi, rsp",
+        "call {ours}",
+        "mov rax, [rsp]",
+        "mov rdx, [rsp + 8]",
+        "2:",
+        "add rsp, 24",
+        "ret",
+        original = sym NAME_TRAMP,
+        ours = sym our_built_in_name,
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn our_built_in_name(command: *const u8, out: *mut [usize; 2]) {
+    let name = catch_unwind(|| {
+        // SAFETY: set before the entry is patched, and takes the command alone.
+        let built_in: extern "C" fn(*const u8) -> usize =
+            unsafe { std::mem::transmute(BUILT_IN_FN.load(Ordering::Acquire)) };
+        if built_in(command) != 1 {
+            return None;
+        }
+        // SAFETY: the command holds its name's pointer and length at `NAME_OFFSET`.
+        let name = unsafe {
+            let [ptr, len] = *command.add(NAME_OFFSET.load(Ordering::Relaxed)).cast::<[usize; 2]>();
+            std::str::from_utf8(std::slice::from_raw_parts(ptr as *const u8, len)).ok()?
+        };
+        COMMAND_TEXTS.get(name).ok().filter(|name| commands::has_command(name))
+    });
+    let name = name.ok().flatten().map_or([0; 2], |name| [name.as_ptr() as usize, name.len()]);
+    // SAFETY: `out` is the entry's own stack slot.
+    unsafe { *out = name };
 }
 
 fn swap_in_combined_table(iter: *mut BuiltInIterHead) -> Option<Arc<Vec<BuiltInCommand>>> {
@@ -922,8 +984,6 @@ pub fn locate_converter(image: &Image, execute_fn: usize) -> Result<(usize, i64)
     Ok(converter)
 }
 
-/// Locate the function that matches typed text against one table entry. The composer's resolver calls it, the only
-/// function that walks the table from its start without handing both ends to the collector.
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub fn locate_matcher(image: &Image, targets: &Targets) -> Result<usize, String> {
     let resolvers: BTreeSet<(usize, usize)> = image
@@ -970,8 +1030,96 @@ pub fn locate_matcher(image: &Image, targets: &Targets) -> Result<usize, String>
     Ok(matcher)
 }
 
+pub struct Namer {
+    pub name_fn: usize,
+    pub built_in_fn: usize,
+    pub name_offset: usize,
+}
+
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub fn locate_namer(image: &Image, targets: &Targets, execute_fn: usize) -> Result<Namer, String> {
+    let table = targets.table_start..targets.table_end;
+    let callees: BTreeSet<usize> = image
+        .callers(execute_fn)
+        .into_iter()
+        .filter_map(|site| image.function_start(site))
+        .flat_map(|runner| image.branches_of(runner, Callees::CODE_CALLS))
+        .map(|(_, target)| target)
+        .collect();
+    let mut found = Vec::new();
+    for name_fn in callees {
+        let Some((start, end)) = image.function_bounds(name_fn).filter(|&(start, _)| start == name_fn) else {
+            continue;
+        };
+        let code = ops::code(image, start, end);
+        let named = code
+            .iter()
+            .filter(|insn| matches!(insn.op, Op::Address { target, .. } if table.contains(&target)))
+            .count();
+        if named != table.len() / BUILT_IN_STRIDE {
+            continue;
+        }
+        let (mut checks, mut loads) = (BTreeSet::new(), BTreeSet::new());
+        flow::walk::<()>(image, start, end, |insn, state| {
+            match insn.op {
+                Op::Call(Target::Direct(target)) if state.argument(0) == Value::Argument(0) => {
+                    checks.insert(target);
+                }
+                Op::Load { mem, size: 8, .. } => {
+                    if let Value::Loaded {
+                        from: Holder::Argument(0),
+                        offset,
+                        ..
+                    } = state.load(mem, 0, 8)
+                    {
+                        loads.insert(offset);
+                    }
+                }
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        });
+        let calls = code.iter().filter(|insn| matches!(insn.op, Op::Call(_))).count();
+        if let ([built_in_fn], [name, len], 1) = (
+            &checks.into_iter().collect::<Vec<_>>()[..],
+            &loads.into_iter().collect::<Vec<_>>()[..],
+            calls,
+        ) && *len == name + 8
+        {
+            found.push(Namer {
+                name_fn,
+                built_in_fn: *built_in_fn,
+                name_offset: *name as usize,
+            });
+        }
+    }
+    let Ok([namer]) = <[Namer; 1]>::try_from(found) else {
+        return Err("built-in command name not unique".to_owned());
+    };
+    arguments::forwards(image, namer.name_fn, 1)
+        .and_then(|()| arguments::forwards_leaf(image, namer.built_in_fn, 1))
+        .map_err(|refusal| refusal.describe("built-in command name"))?;
+    Ok(namer)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn install_namer(image: &Image, targets: &Targets) -> Result<usize, String> {
+    let (_, _, execute_fn) = locate_executor(image)?;
+    let namer = locate_namer(image, targets, execute_fn)?;
+    BUILT_IN_FN.store(namer.built_in_fn, Ordering::Release);
+    NAME_OFFSET.store(namer.name_offset, Ordering::Relaxed);
+    // SAFETY: `name_fn` takes the command alone and returns the name's pointer and length in rax and rdx, as the entry.
+    let hook = unsafe { Hook::install(namer.name_fn, built_in_name_entry as *const () as usize, &NAME_TRAMP) }?;
+    std::mem::forget(hook);
+    Ok(namer.name_fn)
+}
+
 #[cfg(target_arch = "x86_64")]
 fn install_matcher(image: &Image, targets: &Targets) -> String {
+    let namer = match install_namer(image, targets) {
+        Ok(at) => at,
+        Err(err) => return format!("matcher skipped: {err}"),
+    };
     let at = match locate_matcher(image, targets) {
         Ok(at) => at,
         Err(err) => return format!("matcher skipped: {err}"),
@@ -980,7 +1128,7 @@ fn install_matcher(image: &Image, targets: &Targets) -> String {
     match unsafe { Hook::install(at, match_detour as *const () as usize, &MATCH_TRAMP) } {
         Ok(hook) => {
             std::mem::forget(hook);
-            format!("matcher hooked at {:#x}", at - image.base)
+            format!("namer hooked at {:#x}; matcher hooked at {:#x}", namer - image.base, at - image.base)
         }
         Err(err) => format!("matcher hook skipped: {err}"),
     }
@@ -1118,6 +1266,62 @@ mod tests {
         let targets = locate(&image).expect("commands locator should resolve");
         let matcher = locate_matcher(&image, &targets).expect("command matcher should resolve");
         eprintln!("matcher {:#x}", matcher - image.base);
+    }
+
+    #[test]
+    fn locates_the_name_of_a_picked_command() {
+        let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let targets = locate(&image).expect("commands locator should resolve");
+        let (_, _, execute_fn) = locate_executor(&image).expect("executor should resolve");
+        let namer = locate_namer(&image, &targets, execute_fn).expect("command name should resolve");
+        eprintln!(
+            "namer {:#x} built in {:#x} name {:#x}",
+            namer.name_fn - image.base,
+            namer.built_in_fn - image.base,
+            namer.name_offset
+        );
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn only_picked_deadbolt_commands_get_a_name() {
+        #[repr(C)]
+        struct Picked {
+            source: usize,
+            name: [usize; 2],
+        }
+        extern "C" fn built_in(command: *const u8) -> usize {
+            unsafe { *command.cast() }
+        }
+        #[unsafe(naked)]
+        unsafe extern "C" fn native() {
+            core::arch::naked_asm!("xor eax, eax", "mov edx, 9", "ret");
+        }
+        assert!(commands::register("NameTest", "nametest", &serde_json::json!({ "description": "Test." })));
+        BUILT_IN_FN.store(built_in as *const () as usize, Ordering::Release);
+        NAME_OFFSET.store(std::mem::offset_of!(Picked, name), Ordering::Relaxed);
+        NAME_TRAMP.store(native as *const () as usize, Ordering::Release);
+        let named = |source: usize, name: &str| {
+            let picked = Picked {
+                source,
+                name: [name.as_ptr() as usize, name.len()],
+            };
+            let (ptr, len): (usize, usize);
+            unsafe {
+                #[cfg(windows)]
+                core::arch::asm!("call {}", sym built_in_name_entry, in("rcx") &raw const picked, lateout("rax") ptr, lateout("rdx") len, clobber_abi("C"));
+                #[cfg(not(windows))]
+                core::arch::asm!("call {}", sym built_in_name_entry, in("rdi") &raw const picked, lateout("rax") ptr, lateout("rdx") len, clobber_abi("C"));
+                (ptr != 0).then(|| String::from_utf8(std::slice::from_raw_parts(ptr as *const u8, len).to_vec()).unwrap())
+            }
+        };
+        assert_eq!(named(1, "nametest").as_deref(), Some("nametest"));
+        assert_eq!(named(0, "nametest"), None);
+        assert_eq!(named(1, "nametests"), None);
+        commands::clear_owner("NameTest");
+        assert_eq!(named(1, "nametest"), None);
     }
 
     #[cfg(target_arch = "x86_64")]

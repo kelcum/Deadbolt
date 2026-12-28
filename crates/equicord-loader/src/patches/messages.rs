@@ -250,7 +250,6 @@ fn take_command_send(target: (u64, u64)) -> bool {
     })
 }
 
-// The failed echo keeps its nonce as its id, and Phoenix marks it only after the outbox answers.
 fn remove_failed_command((channel, nonce): (u64, u64)) {
     if !take_command_send((channel, nonce)) {
         return;
