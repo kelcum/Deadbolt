@@ -409,11 +409,11 @@ fn locate_post(image: &Image, show: usize) -> Result<usize, String> {
     let calls = image.callees(show, Callees::DIRECT);
     image
         .choose_in_file(&[b"os_notifications/mod.rs"], 42, Survivors::Agree, |(post, _)| {
-            if post == show || calls.contains(&post) {
-                Ok(post)
-            } else {
-                Err("show does not call it".to_owned())
+            if post != show && !calls.contains(&post) {
+                return Err("show does not call it".to_owned());
             }
+            crate::utils::arguments::forwards(image, post, 8).map_err(|err| err.describe("notification post"))?;
+            Ok(post)
         })
         .named("notification post")
 }
