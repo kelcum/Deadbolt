@@ -30,7 +30,7 @@ static SHOW: AtomicUsize = AtomicUsize::new(0);
 static SESSION: AtomicUsize = AtomicUsize::new(0);
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static CLOSED: AtomicUsize = AtomicUsize::new(0);
-static SHOW_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
+static POST_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 thread_local! {
     static OURS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -70,8 +70,9 @@ extern "C-unwind" fn posted(_closure: usize, _shown: bool, _app: *mut c_void) {}
 type Show = extern "C-unwind" fn(*const u8, *mut u8, usize, *const Vtable, *mut c_void);
 // The show Linux and macOS post with: &Session, the Notification it moves, no reply target, the options, the posted
 // callback and &mut App.
+type Post = extern "C-unwind" fn(*const u8, *mut u8, usize, usize, *const [u8; 2], usize, *const Vtable, *mut c_void);
 #[cfg(not(windows))]
-type Show = extern "C-unwind" fn(*const u8, *mut u8, usize, usize, *const [u8; 2], usize, *const Vtable, *mut c_void);
+type Show = Post;
 // The toast click handler: the launch argument as a &str, then the typed reply.
 #[cfg(windows)]
 type ToastClick = extern "C-unwind" fn(*const u8, usize, *mut c_void);
@@ -265,22 +266,7 @@ fn redact(notification: *mut u8) {
     }
 }
 
-#[cfg(windows)]
-extern "C-unwind" fn show_detour(
-    session: *const u8,
-    notification: *mut u8,
-    reply: usize,
-    posted: *const Vtable,
-    app: *mut c_void,
-) {
-    redact(notification);
-    // SAFETY: set before the entry is patched.
-    let original: Show = unsafe { transmute(SHOW_TRAMPOLINE.load(Ordering::Acquire)) };
-    original(session, notification, reply, posted, app);
-}
-
-#[cfg(not(windows))]
-extern "C-unwind" fn show_detour(
+extern "C-unwind" fn post_detour(
     session: *const u8,
     notification: *mut u8,
     target: usize,
@@ -292,11 +278,11 @@ extern "C-unwind" fn show_detour(
 ) {
     redact(notification);
     // SAFETY: set before the entry is patched.
-    let original: Show = unsafe { transmute(SHOW_TRAMPOLINE.load(Ordering::Acquire)) };
+    let original: Post = unsafe { transmute(POST_TRAMPOLINE.load(Ordering::Acquire)) };
     original(session, notification, target, options, flags, reply, posted, app);
 }
 
-fn alerts_reach(image: &Image, show: usize) -> bool {
+fn alerts_reach(image: &Image, post: usize) -> bool {
     let mut layer: Vec<usize> = crate::patches::locate::functions_referencing(image, b"message alert")
         .into_iter()
         .collect();
@@ -307,7 +293,7 @@ fn alerts_reach(image: &Image, show: usize) -> bool {
             .collect();
         layer.sort_unstable();
         layer.dedup();
-        if layer.contains(&show) {
+        if layer.contains(&post) {
             return true;
         }
     }
@@ -315,7 +301,7 @@ fn alerts_reach(image: &Image, show: usize) -> bool {
 }
 
 pub(crate) fn private_ready() -> bool {
-    SHOW_TRAMPOLINE.load(Ordering::Acquire) != 0
+    POST_TRAMPOLINE.load(Ordering::Acquire) != 0
 }
 
 pub fn available() -> bool {
@@ -417,6 +403,19 @@ fn locate_show(image: &Image) -> Result<usize, String> {
             }
         })
         .named("notification show")
+}
+
+fn locate_post(image: &Image, show: usize) -> Result<usize, String> {
+    let calls = image.callees(show, Callees::DIRECT);
+    image
+        .choose_in_file(&[b"os_notifications/mod.rs"], 42, Survivors::Agree, |(post, _)| {
+            if post == show || calls.contains(&post) {
+                Ok(post)
+            } else {
+                Err("show does not call it".to_owned())
+            }
+        })
+        .named("notification post")
 }
 
 // The tag before the first | of a toast's launch argument comes back to this handler on a click.
@@ -640,11 +639,16 @@ pub fn install(image: &Image) -> String {
     };
     SESSION.store(session, Ordering::Relaxed);
     SHOW.store(show, Ordering::Relaxed);
-    // SAFETY: the detour takes and forwards every argument of os_notifications::show.
-    if alerts_reach(image, show)
-        && let Err(err) =
-            unsafe { Hook::install(show, show_detour as *const () as usize, &SHOW_TRAMPOLINE) }.map(std::mem::forget)
-    {
+    let hooked = locate_post(image, show).and_then(|post| {
+        if !alerts_reach(image, post) {
+            return Err("message alerts do not post through it".to_owned());
+        }
+        // SAFETY: the detour takes and forwards every argument of the function all notifications post through.
+        unsafe { Hook::install(post, post_detour as *const () as usize, &POST_TRAMPOLINE) }
+            .map(std::mem::forget)
+            .map_err(|err| err.to_string())
+    });
+    if let Err(err) = hooked {
         log(&format!("private notifications: {err}"));
     }
     #[cfg(windows)]
@@ -728,6 +732,8 @@ mod tests {
             pins.address("show", super::locate_show(&image).unwrap());
             pins.address("session", super::locate_session(&image).unwrap());
             if variable == "EQUICORD_TEST_PE" {
+                let show = super::locate_show(&image).unwrap();
+                assert!(super::alerts_reach(&image, super::locate_post(&image, show).unwrap()));
                 let click = super::locate_click(&image).unwrap();
                 pins.address("click", click);
                 pins.address("dismiss", super::locate_dismiss(&image, click).unwrap());

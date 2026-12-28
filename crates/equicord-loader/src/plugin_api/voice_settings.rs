@@ -254,6 +254,7 @@ fn locate_readers(image: &Image) -> Result<Vec<usize>, String> {
     let readers: Vec<usize> = [
         b"VOICE_ACTIVITYPUSH_TO_TALKautomatic_gain_control".as_slice(),
         b"PUSH_TO_TALKVOICE_ACTIVITY",
+        b"VOICE_ACTIVITYautomatic_gain_control",
     ]
     .into_iter()
     .flat_map(|modes| functions_referencing(image, modes))
