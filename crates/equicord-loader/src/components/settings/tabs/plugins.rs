@@ -569,7 +569,10 @@ fn new_names(names: &[&'static str], seen: &mut Map<String, Value>, now: u64) ->
 fn new_plugins(plugins: &[&'static Plugin]) -> Arc<HashSet<&'static str>> {
     type Cached = (usize, u64, Arc<HashSet<&'static str>>);
     static NEW: Mutex<Option<Cached>> = Mutex::new(None);
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     let mut cached = NEW.lock().unwrap_or_else(|err| err.into_inner());
     if let Some((count, at, new)) = &*cached
         && *count == plugins.len()
@@ -1057,7 +1060,13 @@ fn grid(
         let li = visible[row_idx * 2];
         let card = |i: usize| {
             let plugin = snap.plugins[i];
-            card_fast(g, plugin, snap.metas[i], snap.enabled[i], snap.new.contains(plugin.name))
+            card_fast(
+                g,
+                plugin,
+                snap.metas[i],
+                snap.enabled[i],
+                snap.new.contains(plugin.name),
+            )
         };
         let right = visible.get(row_idx * 2 + 1).map_or_else(|| g.div(), |&i| card(i));
         let gap = if row_idx + 1 < total_rows { ROW_GAP } else { 0.0 };
@@ -1483,7 +1492,10 @@ pub(crate) fn render_extension_node(g: &Gpui, slot: &'static str, owner: &str, i
         owner,
         id,
         node,
-        Default::default(),
+        NodeContext {
+            depth: 0,
+            light: node["light"] == true,
+        },
     )
 }
 
@@ -1719,7 +1731,9 @@ pub(crate) fn render_extension_node_at(
                 let mut rendered = render_extension_node_at(g, next, slot, owner, id, child, child_context);
                 if overlap > 0. && index + 1 < children.len() && child["children"][0]["type"] == "avatar" {
                     let size = child["children"][0]["size"].as_f64().unwrap_or(20.) as f32;
-                    let holder = g.style(g.div(), |style| style.px::<1>(style.layout.size, (size - overlap).max(1.)));
+                    let holder = g.style(g.div(), |style| {
+                        style.px::<1>(style.layout.size, (size - overlap).max(1.))
+                    });
                     rendered = g.child(holder, rendered);
                 }
                 container = g.child(container, rendered);
@@ -1730,7 +1744,10 @@ pub(crate) fn render_extension_node_at(
                     && let Some(tooltip) = node["tooltip"].as_str().filter(|s| !s.is_empty())
                     && let Some(place) = next()
                 {
-                    return g.child(container, g.cover_button_owned(place, token, tooltip, 0, ext_node_button));
+                    return g.child(
+                        container,
+                        g.cover_button_owned(place, token, tooltip, 0, ext_node_button),
+                    );
                 }
                 container = g.attach_left_click_owned(container, token, |token, _| ext_node_button(token));
             }
@@ -1917,9 +1934,7 @@ pub(crate) fn render_extension_node_at(
             let size = node["size"].as_f64().unwrap_or(12.0) as f32;
             let weight = node["weight"].as_f64().unwrap_or(0.0) as f32;
             let raw = node["color"].as_str();
-            let color = context
-                .foreground(raw)
-                .unwrap_or_else(|| extension_text_color(raw));
+            let color = context.foreground(raw).unwrap_or_else(|| extension_text_color(raw));
             let mut label = g.text(text, size, weight, color);
             if let Some(width) = node["width"].as_f64() {
                 label = g.style(label, |style| style.px::<1>(style.layout.size, width as f32));
@@ -3282,7 +3297,11 @@ mod tests {
         ] {
             assert_eq!(origin(plugin), tooltip);
             for status in [SHOW_DEADBOLT, SHOW_EQUICORD, SHOW_VENCORD, SHOW_USERPLUGINS] {
-                assert_eq!(shown(plugin, true, "", status, &[]), status == filter, "{tooltip} {status}");
+                assert_eq!(
+                    shown(plugin, true, "", status, &[]),
+                    status == filter,
+                    "{tooltip} {status}"
+                );
             }
         }
     }
@@ -3336,7 +3355,15 @@ mod tests {
 
     #[test]
     fn search_matches_name_acronym_and_description() {
-        for search in ["", "better", "Better Folders", "bf", "SIDEBAR", "server folders", "guilddrawer"] {
+        for search in [
+            "",
+            "better",
+            "Better Folders",
+            "bf",
+            "SIDEBAR",
+            "server folders",
+            "guilddrawer",
+        ] {
             assert!(shown(&PLUGIN, true, search, SHOW_ALL, &[]), "{search}");
         }
         for search in ["bfx", "folders better", "Servers"] {

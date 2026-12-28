@@ -199,7 +199,12 @@ fn arm_naming(image: &Image, cases: &[usize], name: &[u8]) -> Option<usize> {
     let mut arms = cases.iter().enumerate().filter(|&(_, &case)| {
         ops::code(image, case, case + 0x40)
             .into_iter()
-            .take_while(|insn| !matches!(insn.op, Op::Call(_) | Op::Branch(_) | Op::Jump(_) | Op::Return | Op::Trap))
+            .take_while(|insn| {
+                !matches!(
+                    insn.op,
+                    Op::Call(_) | Op::Branch(_) | Op::Jump(_) | Op::Return | Op::Trap
+                )
+            })
             .any(|insn| matches!(insn.op, Op::Address { target, .. } if texts.contains(&target)))
     });
     let (index, _) = arms.next()?;

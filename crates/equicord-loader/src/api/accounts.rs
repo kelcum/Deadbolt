@@ -248,7 +248,12 @@ mod tests {
             accounts.gateways.insert(client, gateway);
         }
         accounts.background.insert(2);
-        for (address, background) in [(0x10010, false), (0x20010, true), (0x1_000_000, false), (0x2_000_000, true)] {
+        for (address, background) in [
+            (0x10010, false),
+            (0x20010, true),
+            (0x1_000_000, false),
+            (0x2_000_000, true),
+        ] {
             assert_eq!(accounts.background_at(address), background);
         }
     }

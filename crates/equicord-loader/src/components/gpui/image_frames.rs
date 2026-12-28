@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -8,6 +8,7 @@ use iced_x86::{Instruction, Mnemonic, OpKind, Register};
 use super::locate;
 use super::surface_animation::FrameRequest;
 use super::surface_resolver::x64_function;
+use crate::patches::locate::functions_referencing;
 use crate::utils::hook::{Hook, replace_direct_call};
 use crate::utils::image::Image;
 
@@ -18,9 +19,10 @@ const AWAY: Duration = Duration::from_millis(250);
 
 static REQUEST: AtomicUsize = AtomicUsize::new(0);
 static FIRE: AtomicUsize = AtomicUsize::new(0);
+static WAKE: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
-    static STARTED: Instant = Instant::now();
+    static STARTED: Instant = grid();
     static DRAWN: Cell<Option<Instant>> = const { Cell::new(None) };
     static FOCUS: Cell<Option<(Instant, bool)>> = const { Cell::new(None) };
     static WAITING: RefCell<HashMap<(u32, u32), Instant>> = RefCell::new(HashMap::new());
@@ -28,6 +30,25 @@ thread_local! {
 
 pub(super) fn drawn() {
     DRAWN.set(Some(Instant::now()));
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn QueryPerformanceCounter(ticks: *mut i64) -> i32;
+    fn QueryPerformanceFrequency(rate: *mut i64) -> i32;
+}
+
+fn grid() -> Instant {
+    let (mut ticks, mut rate) = (0, 0);
+    // SAFETY: both only write the integer they are given.
+    unsafe {
+        QueryPerformanceCounter(&mut ticks);
+        QueryPerformanceFrequency(&mut rate);
+    }
+    let round = (BEAT * AWAY.as_millis() as u32).as_nanos();
+    let since = ticks as u128 * 1_000_000_000 / rate.max(1) as u128 % round;
+    let now = Instant::now();
+    now.checked_sub(Duration::from_nanos(since as u64)).unwrap_or(now)
 }
 
 fn beat(now: Instant) -> Duration {
@@ -57,6 +78,20 @@ fn step(drawn: Option<Instant>, now: Instant, beat: Duration) -> Duration {
 fn due(started: Instant, asked: Instant, now: Instant, step: Duration) -> bool {
     let tick = |at: Instant| at.saturating_duration_since(started).as_millis() / step.as_millis();
     tick(now) > tick(asked)
+}
+
+fn next_step(due: Duration, step: Duration) -> Duration {
+    Duration::from_nanos((due.as_nanos().div_ceil(step.as_nanos()) * step.as_nanos()) as u64)
+}
+
+type Wake = extern "C-unwind" fn(u32, u32, u64, u32, usize, usize);
+
+extern "C-unwind" fn wake(low: u32, high: u32, secs: u64, nanos: u32, window: usize, app: usize) {
+    // SAFETY: the trampoline is stored before the entry is patched.
+    let original: Wake = unsafe { std::mem::transmute(WAKE.load(Ordering::Acquire)) };
+    let now = Instant::now();
+    let due = next_step(Duration::new(secs, nanos), step(DRAWN.get(), now, beat(now)));
+    original(low, high, due.as_secs(), due.subsec_nanos(), window, app);
 }
 
 type Request = extern "C-unwind" fn(usize, u32, u32);
@@ -164,13 +199,63 @@ fn find(image: &Image, notify: usize) -> Result<Targets, String> {
     Ok(Targets { request, fire, sites })
 }
 
+fn find_wake(image: &Image) -> Result<usize, String> {
+    let owners = functions_referencing(image, b"animated imageno frames decoded");
+    let mut found = BTreeSet::new();
+    for code in owners.into_iter().filter_map(|owner| x64_function(image, owner)) {
+        for (at, ins) in code.iter().enumerate() {
+            let args = &code[at.saturating_sub(6)..at];
+            let sets = |register| {
+                args.iter().any(|arg| {
+                    arg.mnemonic() == Mnemonic::Mov
+                        && arg.op0_register() == register
+                        && arg.op1_kind() == OpKind::Register
+                })
+            };
+            if let Some(target) = locate::call_target(image, ins)
+                && [Register::ECX, Register::EDX, Register::R8, Register::R9D]
+                    .into_iter()
+                    .all(sets)
+                && keeps_time(image, target)
+            {
+                found.insert(target);
+            }
+        }
+    }
+    match Vec::from_iter(found)[..] {
+        [wake] => Ok(wake),
+        ref found => Err(format!("{} clocks for moving images, expected 1", found.len())),
+    }
+}
+
+fn keeps_time(image: &Image, function: usize) -> bool {
+    let Some(code) = x64_function(image, function) else {
+        return false;
+    };
+    let saved = |register| {
+        code.iter()
+            .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
+            .find(|ins| {
+                ins.mnemonic() == Mnemonic::Mov && ins.op0_kind() == OpKind::Memory && ins.op1_register() == register
+            })
+            .map(|ins| (ins.memory_base(), ins.memory_displacement64()))
+    };
+    matches!(
+        (saved(Register::R8), saved(Register::R9D)),
+        (Some((base, secs)), Some((other, nanos))) if base == other && nanos == secs.wrapping_add(8)
+    )
+}
+
 pub(super) fn install(image: &Image, notify: usize) -> Result<usize, String> {
     if FIRE.load(Ordering::Acquire) != 0 {
         return Err("already installed".to_owned());
     }
     let targets = find(image, notify)?;
+    let clock = find_wake(image)?;
     REQUEST.store(targets.request, Ordering::Release);
     unsafe { Hook::install(targets.fire, fire as *const () as usize, &FIRE) }?;
+    // SAFETY: the locator matched the clock's arguments, a view, the time it is due, the window and the app.
+    unsafe { Hook::install(clock, wake as *const () as usize, &WAKE) }?;
     for &site in &targets.sites {
         replace_direct_call(image, site, targets.request, request as *const () as usize, || Ok(()))?;
     }
@@ -191,6 +276,8 @@ mod tests {
         assert_eq!(step(Some(at(0)), at(5), BEAT), BEAT);
         assert_eq!(step(Some(at(0)), at(5), AWAY), AWAY);
         assert_eq!(step(Some(at(0)), at(1500), BEAT), ms(33));
+        assert_eq!(next_step(ms(1000), AWAY), ms(1000));
+        assert_eq!(next_step(ms(1001), AWAY), ms(1250));
         let sixty = Duration::from_millis(60);
         assert!(!due(start, at(61), at(119), sixty));
         assert!(due(start, at(61), at(120), sixty));
@@ -212,8 +299,10 @@ mod tests {
         let basics = locate::basics(&image).unwrap();
         let (_, _, _, notify) = super::super::prepare_dismiss(&image, basics.into_any).unwrap();
         let targets = find(&image, notify).unwrap_or_else(|error| panic!("{error}"));
+        let clock = find_wake(&image).unwrap_or_else(|error| panic!("{error}"));
         println!(
-            "request {:#x}, fire {:#x}, sites {:x?}",
+            "clock {:#x}, request {:#x}, fire {:#x}, sites {:x?}",
+            clock - image.base,
             targets.request - image.base,
             targets.fire - image.base,
             targets.sites.iter().map(|site| site - image.base).collect::<Vec<_>>()

@@ -91,8 +91,7 @@ struct Drawn {
 
 type Measure = unsafe extern "C-unwind" fn(*mut Measured, usize, *const Params) -> *mut Measured;
 type Draw = unsafe extern "C-unwind" fn(*mut Drawn, usize, *const Params, *const Bounds) -> *mut Drawn;
-type Shape =
-    unsafe extern "C-unwind" fn(*mut Line, usize, *const u8, usize, f32, usize, usize) -> *mut Line;
+type Shape = unsafe extern "C-unwind" fn(*mut Line, usize, *const u8, usize, f32, usize, usize) -> *mut Line;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Targets {
@@ -160,7 +159,11 @@ fn swap(glyphs: &mut [&mut Glyph], text: &str, line: &mut Line, number: impl Fn(
         let wanted = glyphs[at].color == 1 || first.is_some_and(|letter| letter >= '\u{1f300}' || flag(letter));
         let end = start + if wanted { emoji_end(rest) } else { 0 };
         let next = at + glyphs[at..].iter().take_while(|glyph| glyph.index < end).count();
-        let found = if next > at { number(&code(&text[start..end])) } else { None };
+        let found = if next > at {
+            number(&code(&text[start..end]))
+        } else {
+            None
+        };
         let Some(found) = found.filter(|&found| found < HIDDEN) else {
             at += 1;
             continue;
@@ -246,7 +249,12 @@ unsafe extern "C-unwind" fn measure(out: *mut Measured, system: usize, params: *
         return unsafe { original(out, system, params) };
     };
     let bounds = if number == HIDDEN {
-        Bounds { x: 0, y: 0, width: 0, height: 0 }
+        Bounds {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        }
     } else {
         square(&given)
     };
@@ -338,7 +346,10 @@ fn stack_arguments(code: &[Instruction]) -> Option<Vec<u64>> {
     let frame = code
         .iter()
         .position(|ins| ins.mnemonic() == Mnemonic::Sub && ins.op0_register() == Register::RSP)?;
-    let pushed = code[..frame].iter().filter(|ins| ins.mnemonic() == Mnemonic::Push).count();
+    let pushed = code[..frame]
+        .iter()
+        .filter(|ins| ins.mnemonic() == Mnemonic::Push)
+        .count();
     let based = code.get(frame + 1)?;
     if pushed != frame
         || based.mnemonic() != Mnemonic::Lea
@@ -366,7 +377,10 @@ fn stores(code: &[Instruction], base: Register, offsets: &[u64]) -> bool {
                 && ins.memory_base() == base
                 && ins.memory_index() == Register::None
                 && ins.memory_displacement64() == offset
-                && matches!(ins.mnemonic(), Mnemonic::Mov | Mnemonic::Movss | Mnemonic::Movdqu | Mnemonic::Movups)
+                && matches!(
+                    ins.mnemonic(),
+                    Mnemonic::Mov | Mnemonic::Movss | Mnemonic::Movdqu | Mnemonic::Movups
+                )
         })
     })
 }
@@ -401,7 +415,9 @@ fn reads_past(code: &[Instruction], arguments: &[Register]) -> bool {
         {
             past |= ins.memory_displacement64() + ins.memory_size().size() as u64 > size_of::<Params>() as u64;
         }
-        if ins.op0_kind() == OpKind::Register && !matches!(ins.mnemonic(), Mnemonic::Cmp | Mnemonic::Test | Mnemonic::Push) {
+        if ins.op0_kind() == OpKind::Register
+            && !matches!(ins.mnemonic(), Mnemonic::Cmp | Mnemonic::Test | Mnemonic::Push)
+        {
             held.retain(|&register| register != to);
             if ins.mnemonic() == Mnemonic::Mov && ins.op1_kind() == OpKind::Register && held.contains(&from) {
                 held.push(to);
@@ -487,7 +503,11 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     for (target, count, what) in [(bounds, 3, "bounds"), (rasterize, 4, "drawing")] {
         arguments::forwards(image, target, count).map_err(|refusal| refusal.describe(what))?;
     }
-    let (measured, drawn, shaped) = (code_of(image, bounds), code_of(image, rasterize), code_of(image, layout));
+    let (measured, drawn, shaped) = (
+        code_of(image, bounds),
+        code_of(image, rasterize),
+        code_of(image, layout),
+    );
     if stack_arguments(&shaped) != Some(vec![0x28, 0x30, 0x38]) {
         return Err("line layout takes other arguments".to_owned());
     }
@@ -497,7 +517,10 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     if !reads_color(&drawn) || !stores_through_one(&drawn, &[0, 4, 8, 0x10, 0x18]) {
         return Err("glyph drawing changed shape".to_owned());
     }
-    if [&measured, &drawn].into_iter().any(|code| reads_past(code, &[Register::R8])) {
+    if [&measured, &drawn]
+        .into_iter()
+        .any(|code| reads_past(code, &[Register::R8]))
+    {
         return Err("glyph parameters grew".to_owned());
     }
     if !stores_through_one(&shaped, &[0, 8, 0x10, 0x18, 0x20, 0x24, 0x2c]) {
@@ -564,17 +587,31 @@ mod tests {
     }
 
     fn glyph(index: usize, x: f32, color: u8) -> Glyph {
-        Glyph { x, y: 0.0, index, id: 7, color }
+        Glyph {
+            x,
+            y: 0.0,
+            index,
+            id: 7,
+            color,
+        }
     }
 
     fn swapped(text: &str, mut glyphs: Vec<Glyph>, width: f32) -> (Vec<(u32, u8, f32)>, f32) {
         let mut line = line(width);
-        swap(&mut glyphs.iter_mut().collect::<Vec<_>>(), text, &mut line, |code| match code {
-            "1f525" => Some(1),
-            "1f1f5-1f1f1" => Some(2),
-            _ => None,
-        });
-        (glyphs.iter().map(|glyph| (glyph.id, glyph.color, glyph.x)).collect(), line.width)
+        swap(
+            &mut glyphs.iter_mut().collect::<Vec<_>>(),
+            text,
+            &mut line,
+            |code| match code {
+                "1f525" => Some(1),
+                "1f1f5-1f1f1" => Some(2),
+                _ => None,
+            },
+        );
+        (
+            glyphs.iter().map(|glyph| (glyph.id, glyph.color, glyph.x)).collect(),
+            line.width,
+        )
     }
 
     #[test]
@@ -592,9 +629,18 @@ mod tests {
     #[test]
     fn letters_reach_the_host_untouched() {
         static SEEN: std::sync::Mutex<Vec<[usize; 4]>> = std::sync::Mutex::new(Vec::new());
-        unsafe extern "C-unwind" fn host_bounds(out: *mut Measured, system: usize, params: *const Params) -> *mut Measured {
+        unsafe extern "C-unwind" fn host_bounds(
+            out: *mut Measured,
+            system: usize,
+            params: *const Params,
+        ) -> *mut Measured {
             SEEN.lock().unwrap().push([out as usize, system, params as usize, 0]);
-            let bounds = Bounds { x: 1, y: -9, width: 6, height: 9 };
+            let bounds = Bounds {
+                x: 1,
+                y: -9,
+                width: 6,
+                height: 9,
+            };
             unsafe { out.write(Measured { failed: 0, bounds }) };
             out
         }
@@ -604,16 +650,31 @@ mod tests {
             params: *const Params,
             bounds: *const Bounds,
         ) -> *mut Drawn {
-            SEEN.lock().unwrap().push([out as usize, system, params as usize, bounds as usize]);
+            SEEN.lock()
+                .unwrap()
+                .push([out as usize, system, params as usize, bounds as usize]);
             let (width, height) = unsafe { ((*bounds).width, (*bounds).height) };
             let smooth = unsafe { (*params).smooth.assume_init()[0] };
             let len = (width * height) as usize * if smooth == 0 { 1 } else { 3 };
-            unsafe { out.write(Drawn { width, height, capacity: len, pixels: std::ptr::null_mut(), len }) };
+            unsafe {
+                out.write(Drawn {
+                    width,
+                    height,
+                    capacity: len,
+                    pixels: std::ptr::null_mut(),
+                    len,
+                })
+            };
             out
         }
         BOUNDS.store(host_bounds as *const () as usize, Ordering::Release);
         RASTERIZE.store(host_draw as *const () as usize, Ordering::Release);
-        for (glyph, smooth, pixels) in [(36, 1, 162), (36, 0, 54), (0xffff, 1, 162), (MARK | u32::from(HIDDEN) << 16 | 7, 1, 162)] {
+        for (glyph, smooth, pixels) in [
+            (36, 1, 162),
+            (36, 0, 54),
+            (0xffff, 1, 162),
+            (MARK | u32::from(HIDDEN) << 16 | 7, 1, 162),
+        ] {
             let params = Params {
                 font: 3,
                 glyph,
@@ -625,7 +686,12 @@ mod tests {
             };
             let mut measured = MaybeUninit::<Measured>::uninit();
             let mut drawn = MaybeUninit::<Drawn>::uninit();
-            let size = Bounds { x: 1, y: -9, width: 6, height: 9 };
+            let size = Bounds {
+                x: 1,
+                y: -9,
+                width: 6,
+                height: 9,
+            };
             let (bounds, drawn_len) = unsafe {
                 measure(measured.as_mut_ptr(), 5, &params);
                 rasterize(drawn.as_mut_ptr(), 5, &params, &size);

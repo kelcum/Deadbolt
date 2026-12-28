@@ -87,7 +87,7 @@ function search(channelId?: string | null) {
             { type: "input", id: "query", action: "query", value: input, placeholder: "Text or filters, e.g. embedType:image" },
             ...(completing ? suggestions(input).map((label): Equicord.UiNode => ({
                 type: "row", gap: 6, hover: true, paddingX: 8, height: 30, radius: 4, action: "complete:" + label, children: [
-                    { type: "icon", icon: "icons/Search.svg", size: 16 }, { type: "text", text: label },
+                    { type: "icon", icon: "icons/MagnifyingGlass.svg", size: 16 }, { type: "text", text: label },
                 ],
             })) : []),
             { type: "select", id: "filter", action: "filter", value: "", options: [
@@ -241,7 +241,7 @@ definePlugin({
     toolboxActions: { "Search this channel": () => search(SelectedChannelStore.getChannelId()) },
     start() {
         removeMenu = addContextMenuItem("channel-context", {
-            id: "better-search", label: "Advanced message search", icon: "icons/Search.svg",
+            id: "better-search", label: "Advanced message search", icon: "icons/MagnifyingGlass.svg",
             onClick: event => search(event.channelId),
         });
     },

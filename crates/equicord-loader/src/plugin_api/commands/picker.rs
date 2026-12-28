@@ -570,12 +570,7 @@ extern "C-unwind" fn convert_detour(
 type MatchEntry = extern "C-unwind" fn(*mut [usize; 3], *const u8, usize, *const BuiltInCommand);
 
 #[cfg(target_arch = "x86_64")]
-extern "C-unwind" fn match_detour(
-    out: *mut [usize; 3],
-    text: *const u8,
-    len: usize,
-    entry: *const BuiltInCommand,
-) {
+extern "C-unwind" fn match_detour(out: *mut [usize; 3], text: *const u8, len: usize, entry: *const BuiltInCommand) {
     thread_local! {
         static MATCHED: std::cell::RefCell<Option<Arc<Vec<BuiltInCommand>>>> = const { std::cell::RefCell::new(None) };
     }
@@ -657,7 +652,10 @@ extern "C" fn our_built_in_name(command: *const u8, out: *mut [usize; 2]) {
         };
         COMMAND_TEXTS.get(name).ok().filter(|name| commands::has_command(name))
     });
-    let name = name.ok().flatten().map_or([0; 2], |name| [name.as_ptr() as usize, name.len()]);
+    let name = name
+        .ok()
+        .flatten()
+        .map_or([0; 2], |name| [name.as_ptr() as usize, name.len()]);
     // SAFETY: `out` is the entry's own stack slot.
     unsafe { *out = name };
 }
@@ -1128,7 +1126,11 @@ fn install_matcher(image: &Image, targets: &Targets) -> String {
     match unsafe { Hook::install(at, match_detour as *const () as usize, &MATCH_TRAMP) } {
         Ok(hook) => {
             std::mem::forget(hook);
-            format!("namer hooked at {:#x}; matcher hooked at {:#x}", namer - image.base, at - image.base)
+            format!(
+                "namer hooked at {:#x}; matcher hooked at {:#x}",
+                namer - image.base,
+                at - image.base
+            )
         }
         Err(err) => format!("matcher hook skipped: {err}"),
     }
@@ -1299,7 +1301,11 @@ mod tests {
         unsafe extern "C" fn native() {
             core::arch::naked_asm!("xor eax, eax", "mov edx, 9", "ret");
         }
-        assert!(commands::register("NameTest", "nametest", &serde_json::json!({ "description": "Test." })));
+        assert!(commands::register(
+            "NameTest",
+            "nametest",
+            &serde_json::json!({ "description": "Test." })
+        ));
         BUILT_IN_FN.store(built_in as *const () as usize, Ordering::Release);
         NAME_OFFSET.store(std::mem::offset_of!(Picked, name), Ordering::Relaxed);
         NAME_TRAMP.store(native as *const () as usize, Ordering::Release);
@@ -1314,7 +1320,8 @@ mod tests {
                 core::arch::asm!("call {}", sym built_in_name_entry, in("rcx") &raw const picked, lateout("rax") ptr, lateout("rdx") len, clobber_abi("C"));
                 #[cfg(not(windows))]
                 core::arch::asm!("call {}", sym built_in_name_entry, in("rdi") &raw const picked, lateout("rax") ptr, lateout("rdx") len, clobber_abi("C"));
-                (ptr != 0).then(|| String::from_utf8(std::slice::from_raw_parts(ptr as *const u8, len).to_vec()).unwrap())
+                (ptr != 0)
+                    .then(|| String::from_utf8(std::slice::from_raw_parts(ptr as *const u8, len).to_vec()).unwrap())
             }
         };
         assert_eq!(named(1, "nametest").as_deref(), Some("nametest"));
@@ -1332,8 +1339,12 @@ mod tests {
                 let entry = &*entry;
                 let text = std::slice::from_raw_parts(text, len);
                 let name = std::slice::from_raw_parts(entry.name_ptr, entry.name_len);
-                let rest = text.strip_prefix(name).filter(|rest| rest.first().is_none_or(|&byte| byte == b' '));
-                *out = rest.map_or([0; 3], |rest| [&raw const *entry as usize, rest.as_ptr() as usize, rest.len()]);
+                let rest = text
+                    .strip_prefix(name)
+                    .filter(|rest| rest.first().is_none_or(|&byte| byte == b' '));
+                *out = rest.map_or([0; 3], |rest| {
+                    [&raw const *entry as usize, rest.as_ptr() as usize, rest.len()]
+                });
             }
         }
         let entry = |name: &'static str| BuiltInCommand {

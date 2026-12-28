@@ -1759,14 +1759,14 @@ mod tests {
 }
 
 #[test]
-    fn a_fully_transparent_background_gives_no_colour() {
-        let palette = |css: &str| palette_from_vars(parse_css_variables_for_mode(css, true));
-        assert_eq!(palette(":root { --background-primary: transparent; }").bg_rgb, None);
-        let both = palette(":root { --background-primary: rgba(0, 0, 0, 0); --bg-base-primary: #fff; }");
-        assert_eq!(both.bg_primary_rgb, Some([1.0; 3]));
-    }
+fn a_fully_transparent_background_gives_no_colour() {
+    let palette = |css: &str| palette_from_vars(parse_css_variables_for_mode(css, true));
+    assert_eq!(palette(":root { --background-primary: transparent; }").bg_rgb, None);
+    let both = palette(":root { --background-primary: rgba(0, 0, 0, 0); --bg-base-primary: #fff; }");
+    assert_eq!(both.bg_primary_rgb, Some([1.0; 3]));
+}
 
-    #[test]
+#[test]
 fn theme_colors_mix_nested_colors_and_preserve_alpha() {
     let (_, red) = parse_css_color("oklch(62.7955% 0.257683 29.2339)").unwrap();
     assert!(red[0] > 0.999 && red[1] < 0.001 && red[2] < 0.001);

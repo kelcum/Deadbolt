@@ -51,7 +51,9 @@ fn file(extension: &str) -> PathBuf {
         .as_ref()
         .and_then(|exe| exe.file_stem())
         .map_or_else(|| "Discord".into(), |name| name.to_string_lossy());
-    crate::home().join("settings").join(format!("safe-mode-{name}.{extension}"))
+    crate::home()
+        .join("settings")
+        .join(format!("safe-mode-{name}.{extension}"))
 }
 
 fn read() -> Value {
@@ -89,7 +91,9 @@ fn suspect(state: &Value) -> Option<String> {
         .iter()
         .filter_map(|name| name.as_str().map(str::to_owned))
         .collect();
-    let mut added = enabled().into_iter().filter(|name| !good.contains(name) && !is_core(name));
+    let mut added = enabled()
+        .into_iter()
+        .filter(|name| !good.contains(name) && !is_core(name));
     added.next().filter(|_| added.next().is_none())
 }
 
@@ -378,7 +382,10 @@ pub(crate) mod tests {
         assert_eq!(backup["settings"]["plugins"]["SafeTestOn"]["enabled"], true);
         let other = json!({ "plugins": { "SafeTestOn": { "enabled": false }, "SafeTestThree": { "enabled": true } } });
         settings_model::import(&other, crate::plugin_api::settings::plugin_keys(Some(&other))).unwrap();
-        assert_eq!((&disk()[FLAG], &disk()["plugins.SafeTestThree.enabled"]), (&json!(false), &json!(true)));
+        assert_eq!(
+            (&disk()[FLAG], &disk()["plugins.SafeTestThree.enabled"]),
+            (&json!(false), &json!(true))
+        );
         assert!(!settings_model::get("plugins.SafeTestThree.enabled"));
 
         settings_model::keep_off("SafeTestTwo").unwrap();

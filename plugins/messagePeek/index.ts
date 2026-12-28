@@ -62,14 +62,9 @@ definePlugin({
         const timestamp = id ? timestampFromSnowflake(id) : 0;
         const items: Equicord.MemberListDecoration[] = [];
         if (timestamp) items.push({ text: formatRelativeTime(timestamp) });
-        if (user?.id && Date.now() - timestamp > 3600000) {
-            const presence = PresenceStore.getPresence(user.id);
-            const activity = presence?.activities?.find((a: any) => a.type === 4 ? a.state : a.name);
-            if (activity && presence?.status !== "offline" && presence?.status !== "invisible") {
-                const text = activity.type === 4 ? activity.state : activity.name;
-                return [...items, { belowName: true, text: String(text).slice(0, 32) }];
-            }
-        }
+        const presence = user?.id ? PresenceStore.getPresence(user.id) : undefined;
+        const busy = presence?.activities?.some((a: any) => a.type === 4 ? a.state : a.name)
+            && presence.status !== "offline" && presence.status !== "invisible";
         if (muted) return null;
         const message = id && id !== recent?.id ? MessageStore.getMessage(channelId, id) : recent;
         if (!message || message.deleted) {
@@ -106,6 +101,10 @@ definePlugin({
         }
         if (!text) return items;
         const preview = name ? name + ": " + text : text;
+        if (busy && items.length) {
+            items[0].tooltip = preview;
+            return items;
+        }
         const chars = Array.from(preview);
         items.push({
             belowName: true, icon, size: 12,

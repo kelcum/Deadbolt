@@ -72,11 +72,7 @@ pub fn number(code: &str) -> Option<u16> {
         return Some(number);
     }
     let file = source.folder.join(format!("{code}.png"));
-    if ASKED
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .insert(file.clone())
-    {
+    if ASKED.lock().unwrap_or_else(|err| err.into_inner()).insert(file.clone()) {
         let code = code.to_owned();
         std::thread::spawn(move || download(&source, &file, &code));
     }
@@ -94,7 +90,11 @@ pub fn pixels(number: u16) -> Option<Arc<RgbaImage>> {
         picture.file.clone()
     };
     let bytes = std::fs::read(file).ok()?;
-    let pixels = Arc::new(image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).ok()?.into_rgba8());
+    let pixels = Arc::new(
+        image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+            .ok()?
+            .into_rgba8(),
+    );
     if let Some(picture) = pictures().all.get_mut(usize::from(number)) {
         picture.pixels = Some(pixels.clone());
     }
@@ -116,7 +116,11 @@ fn use_base(base: Option<String>) {
     {
         let mut pictures = pictures();
         pictures.known.clear();
-        let files = source.iter().flat_map(|source| std::fs::read_dir(&source.folder)).flatten().flatten();
+        let files = source
+            .iter()
+            .flat_map(|source| std::fs::read_dir(&source.folder))
+            .flatten()
+            .flatten();
         for file in files.map(|entry| entry.path()) {
             if file.extension().is_some_and(|extension| extension == "png")
                 && let Some(code) = file.file_stem().and_then(|name| name.to_str())
@@ -166,20 +170,29 @@ fn names(code: &str) -> Vec<String> {
             names.push(name);
         }
     };
-    let bare: Vec<_> = parts.iter().map(String::as_str).filter(|&part| part != VARIATION).collect();
+    let bare: Vec<_> = parts
+        .iter()
+        .map(String::as_str)
+        .filter(|&part| part != VARIATION)
+        .collect();
     add([&bare[..1.min(bare.len())], &[VARIATION], &bare[1.min(bare.len())..]].concat());
-    add(bare.iter().flat_map(|&part| match part {
-        "2640" | "2642" | "2695" | "2696" | "2708" | "2764" | "26a7" | "2194" | "2195" | "27a1" => vec![part, VARIATION],
-        _ => vec![part],
-    }).collect());
+    add(bare
+        .iter()
+        .flat_map(|&part| match part {
+            "2640" | "2642" | "2695" | "2696" | "2708" | "2764" | "26a7" | "2194" | "2195" | "27a1" => {
+                vec![part, VARIATION]
+            }
+            _ => vec![part],
+        })
+        .collect());
     add(bare);
     names
 }
 
 fn download(source: &Source, file: &Path, code: &str) -> Option<Vec<u8>> {
-    let found = names(code)
-        .iter()
-        .find_map(|name| rest::download_https(&format!("{}{name}.png", source.base)).filter(|bytes| bytes.starts_with(PNG)));
+    let found = names(code).iter().find_map(|name| {
+        rest::download_https(&format!("{}{name}.png", source.base)).filter(|bytes| bytes.starts_with(PNG))
+    });
     let Some(bytes) = found else {
         crate::log(&format!("emoji images: none for {code}"));
         return None;
@@ -204,11 +217,7 @@ fn load(source: Arc<Source>, code: String) -> Option<Vec<u8>> {
     if let Ok(bytes) = std::fs::read(&file) {
         return bytes.starts_with(PNG).then_some(bytes);
     }
-    if !ASKED
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .insert(file.clone())
-    {
+    if !ASKED.lock().unwrap_or_else(|err| err.into_inner()).insert(file.clone()) {
         return None;
     }
     if settings::on_ui_thread() {

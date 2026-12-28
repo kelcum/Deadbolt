@@ -95,7 +95,12 @@ unsafe extern "C-unwind" fn clicked(upload: *const u64, _event: *const c_void, w
     gpui::with_window(app, window, || Gpui::notify_current_view(app));
 }
 
-unsafe extern "C-unwind" fn cropped(upload: *const u64, _event: *const c_void, _window: *mut c_void, _app: *mut c_void) {
+unsafe extern "C-unwind" fn cropped(
+    upload: *const u64,
+    _event: *const c_void,
+    _window: *mut c_void,
+    _app: *mut c_void,
+) {
     let upload = unsafe { upload.read() };
     if let Some(channel) = draft_uploads::croppable(upload) {
         crate::bridge::dispatch_event(

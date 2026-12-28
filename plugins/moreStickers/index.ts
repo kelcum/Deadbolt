@@ -381,7 +381,7 @@ definePlugin({
     async start() {
         removeButton = addChatBarButton("more-stickers", {
             chat: "main",
-            icon: "icons/Sticker.svg",
+            icon: "icons/StickerPlus.svg",
             tooltip: "More Stickers",
             async onClick({ channelId }) {
                 if (!channelId || channelId !== SelectedChannelStore.getChannelId()) return;

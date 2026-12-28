@@ -50,7 +50,10 @@ pub fn switch_account(from: usize, to: usize) {
 fn cached_proto(user: &Value) -> Option<String> {
     let cache = crate::sqlite::Db::cache(user.as_str()?.parse().ok()?)?;
     let hex = cache
-        .texts(c"SELECT hex(v) FROM user_settings_proto WHERE k='settings.preloaded'", &[])?
+        .texts(
+            c"SELECT hex(v) FROM user_settings_proto WHERE k='settings.preloaded'",
+            &[],
+        )?
         .pop()?;
     let bytes: Option<Vec<u8>> = (0..hex.len())
         .step_by(2)

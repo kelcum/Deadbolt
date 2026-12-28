@@ -16,21 +16,19 @@ pub(super) unsafe fn add(div: *mut Div, div_field: usize, id: &str, key: Option<
         native_key: key,
         ..State::default()
     };
-    surface_css::apply(identity, id, state, |property, value| {
-        match (property, value) {
-            ("background-image" | "background", Value::Picture(picture)) => background = picture,
-            ("content", Value::Picture(picture)) => {
-                content = picture;
-                text = None;
-            }
-            ("content", Value::Text(value)) if id == "mana-node" => {
-                text = Some(value);
-                content = None;
-            }
-            ("background-size" | "object-fit", Value::Enum(fit)) => cover = fit == 2,
-            ("border-top-left-radius", Value::Scalar(0, value)) => radius = value / locate::zoom(),
-            _ => {}
+    surface_css::apply(identity, id, state, |property, value| match (property, value) {
+        ("background-image" | "background", Value::Picture(picture)) => background = picture,
+        ("content", Value::Picture(picture)) => {
+            content = picture;
+            text = None;
         }
+        ("content", Value::Text(value)) if id == "mana-node" => {
+            text = Some(value);
+            content = None;
+        }
+        ("background-size" | "object-fit", Value::Enum(fit)) => cover = fit == 2,
+        ("border-top-left-radius", Value::Scalar(0, value)) => radius = value / locate::zoom(),
+        _ => {}
     });
     if (background.is_none() && content.is_none() && text.is_none())
         || !super::is_ready()

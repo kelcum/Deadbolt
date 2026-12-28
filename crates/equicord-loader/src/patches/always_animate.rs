@@ -317,9 +317,7 @@ fn gradient_frames(image: &Image) -> Result<Frames, String> {
             .collect();
         for (at, ins) in code.iter().enumerate() {
             let after = &code[at + 1..];
-            if ins.code() == Code::Mov_r32_imm32
-                && ins.op0_register() == Register::R8D
-                && ins.immediate32() == SIXTIETH
+            if ins.code() == Code::Mov_r32_imm32 && ins.op0_register() == Register::R8D && ins.immediate32() == SIXTIETH
             {
                 ticks.extend(call(after, 3));
             }
@@ -351,7 +349,13 @@ fn pace_names(image: &Image) -> Result<(), String> {
     GRADIENT_TICK.store(tick.1, Ordering::Release);
     GRADIENT_LOOP.store(motion.1, Ordering::Release);
     replace_direct_call(image, tick.0, tick.1, gradient_tick as *const () as usize, || Ok(()))?;
-    replace_direct_call(image, motion.0, motion.1, gradient_loop as *const () as usize, || Ok(()))
+    replace_direct_call(
+        image,
+        motion.0,
+        motion.1,
+        gradient_loop as *const () as usize,
+        || Ok(()),
+    )
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -801,7 +805,10 @@ mod tests {
         let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
             return;
         };
-        println!("{:x?}", gradient_frames(&image).unwrap_or_else(|error| panic!("{error}")));
+        println!(
+            "{:x?}",
+            gradient_frames(&image).unwrap_or_else(|error| panic!("{error}"))
+        );
     }
 
     #[test]

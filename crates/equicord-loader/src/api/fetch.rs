@@ -58,6 +58,7 @@ pub(crate) fn origin(url: &str) -> Result<String> {
 pub(crate) enum Mode {
     External,
     Download,
+    Update,
     #[cfg(not(feature = "quickjs"))]
     Plugin,
 }
@@ -93,6 +94,7 @@ pub(crate) fn send(request: &Value, body: Option<(Vec<u8>, &'static str)>, mode:
     let (timeout, limit) = match mode {
         #[cfg(not(feature = "quickjs"))]
         Mode::Plugin => (Duration::from_millis(1500), 2 << 20),
+        Mode::Update => (Duration::from_secs(600), 256 << 20),
         _ => (Duration::from_secs(15), 10 << 20),
     };
     let follow = matches!(mode, Mode::Download)
@@ -180,6 +182,8 @@ mod tests {
             .unwrap();
             let req = server.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
             let _ = req.respond(tiny_http::Response::from_data(vec![0; (10 << 20) + 1]));
+            let req = server.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            let _ = req.respond(tiny_http::Response::from_data(vec![0; (10 << 20) + 1]));
         });
         let input = json!({"method":"POST","path":url});
         let result = send(
@@ -191,6 +195,8 @@ mod tests {
         assert_eq!(result.headers["etag"], "42");
         assert_eq!(result.text, "ok");
         assert!(send(&json!({"path":url}), None, Mode::External).is_err());
+        let update = send(&json!({"path":url}), None, Mode::Update).unwrap();
+        assert_eq!(update.bytes.len(), (10 << 20) + 1);
         fixture.join().unwrap();
     }
 }

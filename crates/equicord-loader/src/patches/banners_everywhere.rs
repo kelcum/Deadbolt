@@ -224,7 +224,11 @@ fn locate(image: &Image, targets: &Targets) -> Result<Found, String> {
         let called: BTreeSet<_> = image.callees(row.at, Callees::CALLS).into_iter().collect();
         let wrapped = called
             .iter()
-            .filter(|&&at| image.function_bounds(at).is_some_and(|(start, end)| end - start < WRAPPER))
+            .filter(|&&at| {
+                image
+                    .function_bounds(at)
+                    .is_some_and(|(start, end)| end - start < WRAPPER)
+            })
             .flat_map(|&at| image.callees(at, Callees::CALLS));
         let nested: Vec<_> = wrapped
             .chain(called.iter().copied())
@@ -309,7 +313,11 @@ fn banner(user: u64) -> Option<String> {
         return Some(url);
     }
     let url = native?;
-    Some(if on("animate") { url } else { url.replace(".gif", ".png") })
+    Some(if on("animate") {
+        url
+    } else {
+        url.replace(".gif", ".png")
+    })
 }
 
 extern "C-unwind" fn fill_mask(mask: usize, picture: *mut u8) -> usize {

@@ -24,7 +24,10 @@ fn closure_body(image: &Image, table: usize) -> Option<usize> {
 }
 
 fn click_handlers(image: &Image) -> Result<Vec<usize>, String> {
-    let [row] = functions_referencing(image, b"ch-chat-ix").into_iter().collect::<Vec<_>>()[..] else {
+    let [row] = functions_referencing(image, b"ch-chat-ix")
+        .into_iter()
+        .collect::<Vec<_>>()[..]
+    else {
         return Err("the channel row with the Open Chat button is not unique".to_owned());
     };
     let (start, end) = image.function_bounds(row).ok_or("the channel row has no bounds")?;
@@ -78,16 +81,27 @@ fn keeps_the_flag(image: &Image, start: usize, end: usize) -> bool {
         .map(|ins| (ins.op0_register(), ins.op1_register()))
         .collect();
     let saves: Vec<_> = moves.iter().filter(|(_, from)| *from == Register::EDX).collect();
-    let restores: Vec<_> = moves.iter().filter(|(to, _)| to.full_register() == Register::RDX).collect();
+    let restores: Vec<_> = moves
+        .iter()
+        .filter(|(to, _)| to.full_register() == Register::RDX)
+        .collect();
     let ([(saved, _)], [(Register::EDX, restored)]) = (&saves[..], &restores[..]) else {
         return false;
     };
-    saved == restored && moves.iter().filter(|(to, _)| to.full_register() == saved.full_register()).count() == 1
+    saved == restored
+        && moves
+            .iter()
+            .filter(|(to, _)| to.full_register() == saved.full_register())
+            .count()
+            == 1
 }
 
 fn forwards_to_the_voice_host(image: &Image, setter: usize) -> Result<usize, String> {
     let (start, end) = image.function_bounds(setter).ok_or("the chat setter has no bounds")?;
-    let hosts = functions_referencing(image, b"channel_list_calls before the app registered its workspace host");
+    let hosts = functions_referencing(
+        image,
+        b"channel_list_calls before the app registered its workspace host",
+    );
     let dispatch = pe_guard_dispatch_slot(image);
     let mut asked = false;
     let forwarded = flow::walk(image, start, end, |ins, state| match ins.op {
@@ -97,7 +111,11 @@ fn forwards_to_the_voice_host(image: &Image, setter: usize) -> Result<usize, Str
         }
         Op::Call(_) => ControlFlow::Break(false),
         Op::Jump(Target::Slot(slot)) => ControlFlow::Break(
-            asked && Some(slot) == dispatch && [0, 2].into_iter().all(|index| state.argument(index as usize) == flow::Value::Argument(index)),
+            asked
+                && Some(slot) == dispatch
+                && [0, 2]
+                    .into_iter()
+                    .all(|index| state.argument(index as usize) == flow::Value::Argument(index)),
         ),
         _ => ControlFlow::Continue(()),
     });

@@ -1,8 +1,8 @@
 #[cfg(target_arch = "aarch64")]
 use std::sync::Mutex;
+use std::sync::OnceLock;
 #[cfg(target_arch = "x86_64")]
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::OnceLock;
 
 use iced_x86::MemorySize;
 #[cfg(target_arch = "x86_64")]
@@ -33,10 +33,10 @@ const LOAD_BYTES: usize = 15;
 static AMP_TO_PERCEPTUAL: OnceLock<usize> = OnceLock::new();
 
 pub fn amp_to_perceptual(image: &Image) -> Result<usize, String> {
-    AMP_TO_PERCEPTUAL
-        .get()
-        .copied()
-        .map_or_else(|| locate_volume_booster(image).map(|targets| targets.amp_to_perceptual_f32), Ok)
+    AMP_TO_PERCEPTUAL.get().copied().map_or_else(
+        || locate_volume_booster(image).map(|targets| targets.amp_to_perceptual_f32),
+        Ok,
+    )
 }
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]

@@ -68,7 +68,10 @@ fn locate(image: &Image) -> Result<usize, String> {
     let opener = at_column(image, 37, "the side pane opener")?;
     x86_entry(image, opener.0, 6)?;
     shows_a_chat(image, opener)?;
-    let wrappers = image.callers(opener.0).into_iter().filter_map(|site| image.function_bounds(site));
+    let wrappers = image
+        .callers(opener.0)
+        .into_iter()
+        .filter_map(|site| image.function_bounds(site));
     let open = choose(wrappers, Survivors::One, |wrapper| {
         let mut calls = 0;
         let forwards = flow::walk(image, wrapper.0, wrapper.1, |ins, state| match ins.op {

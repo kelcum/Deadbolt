@@ -1554,27 +1554,25 @@ pub fn install(image: &Image) -> String {
             if let Err(err) = overlay {
                 msg.push_str(&format!(" - game overlay left themed: {err}"));
             }
-            msg.push_str(
-                &match wrapper
-                    .map(|(wrapper, scopes)| {
-                        if !image.arm64 {
-                            arguments::forwards(image, wrapper, 1).map_err(|refusal| refusal.describe("the wrapper"))?;
-                        }
-                        SCOPES.store(scopes, Ordering::Relaxed);
-                        // SAFETY: the wrapper takes only the app (checked above on x86) and returns `&ManaTheme`.
-                        let hook = unsafe {
-                            Hook::install(wrapper, mana_theme_wrapper_detour as *const () as usize, &WRAPPER_TRAMP)
-                        }?;
-                        std::mem::forget(hook);
-                        Ok::<_, String>(wrapper)
-                    })
-                    .transpose()
-                {
-                    Ok(Some(wrapper)) => format!(" - wrapper={:#x}", wrapper - image.base),
-                    Ok(None) => " - scopes inline".to_owned(),
-                    Err(err) => format!(" - wrapper off: {err}"),
-                },
-            );
+            msg.push_str(&match wrapper
+                .map(|(wrapper, scopes)| {
+                    if !image.arm64 {
+                        arguments::forwards(image, wrapper, 1).map_err(|refusal| refusal.describe("the wrapper"))?;
+                    }
+                    SCOPES.store(scopes, Ordering::Relaxed);
+                    // SAFETY: the wrapper takes only the app (checked above on x86) and returns `&ManaTheme`.
+                    let hook = unsafe {
+                        Hook::install(wrapper, mana_theme_wrapper_detour as *const () as usize, &WRAPPER_TRAMP)
+                    }?;
+                    std::mem::forget(hook);
+                    Ok::<_, String>(wrapper)
+                })
+                .transpose()
+            {
+                Ok(Some(wrapper)) => format!(" - wrapper={:#x}", wrapper - image.base),
+                Ok(None) => " - scopes inline".to_owned(),
+                Err(err) => format!(" - wrapper off: {err}"),
+            });
             msg
         }
         Err(err) => format!("theme_engine: hook failed: {err}"),
@@ -1764,9 +1762,16 @@ mod tests {
             let bytes = words_bytes(&theme, layout.size);
             assert!(bytes[layout.base_theme] <= 3, "{layout:x?}");
             assert_eq!(bytes[layout.gradient_tag], GRADIENT_NONE);
-            assert!(bytes[layout.saturation..layout.base_theme].iter().all(|&byte| byte == 0x5a));
+            assert!(
+                bytes[layout.saturation..layout.base_theme]
+                    .iter()
+                    .all(|&byte| byte == 0x5a)
+            );
             let copied = bytes.iter().filter(|&&byte| byte == 0x5a).count();
-            assert_eq!(copied, layout.base_theme - layout.saturation + layout.flags.map_or(0, |_| 8));
+            assert_eq!(
+                copied,
+                layout.base_theme - layout.saturation + layout.flags.map_or(0, |_| 8)
+            );
         }
         MANA_LAYOUT.store(0, Ordering::Relaxed);
         FAKE_LAYOUT.store(0, Ordering::Relaxed);
@@ -1919,7 +1924,8 @@ mod tests {
             };
             pins.address("wrapper", wrapper);
             pins.address("scopes", scopes);
-            let mana = MANA_LAYOUTS[locate_mana_layout(&image, wrapper).unwrap_or_else(|err| panic!("{variable}: {err}"))];
+            let mana =
+                MANA_LAYOUTS[locate_mana_layout(&image, wrapper).unwrap_or_else(|err| panic!("{variable}: {err}"))];
             pins.pin("mana_theme_size", Size(mana.size));
             pins.pin("mana_gradient_tag_offset", Offset(mana.gradient_tag));
             pins.pin("mana_base_theme_offset", Offset(mana.base_theme));

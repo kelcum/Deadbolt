@@ -136,9 +136,7 @@ fn ignores_receiver(code: &[Instruction]) -> bool {
             if ins.op_kind(op) == OpKind::Register && ins.op_register(op).full_register() == Register::RCX {
                 return op == 0 && matches!(ins.mnemonic(), Mnemonic::Mov | Mnemonic::Lea);
             }
-            if ins.op_kind(op) == OpKind::Memory
-                && [ins.memory_base(), ins.memory_index()].contains(&Register::RCX)
-            {
+            if ins.op_kind(op) == OpKind::Memory && [ins.memory_base(), ins.memory_index()].contains(&Register::RCX) {
                 return false;
             }
         }
@@ -154,9 +152,9 @@ fn guarded(code: &[Instruction]) -> Option<(usize, usize, usize, usize)> {
         let (base, offset) = memory(ins, 0)?;
         (ins.mnemonic() == Mnemonic::Cmpxchg && ins.has_lock_prefix()).then_some((at, base, offset))
     })?;
-    let core_read = code[..at]
-        .iter()
-        .any(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == core && memory(ins, 1) == Some((Register::RDX, 0)));
+    let core_read = code[..at].iter().any(|ins| {
+        ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == core && memory(ins, 1) == Some((Register::RDX, 0))
+    });
     let (added, uploads) = code.iter().enumerate().skip(at).find_map(|(at, ins)| {
         (ins.mnemonic() == Mnemonic::Add && ins.op0_register() == core)
             .then(|| immediate(ins, 1))
@@ -168,8 +166,12 @@ fn guarded(code: &[Instruction]) -> Option<(usize, usize, usize, usize)> {
         .enumerate()
         .skip(added)
         .find_map(|(at, ins)| called(ins).map(|callee| (at, callee)))?;
-    (core_read && 0 < mutex && mutex < uploads && uploads - mutex < 0x200 && mutex < 0x10_0000)
-        .then_some((mutex as usize, uploads as usize, callee, call))
+    (core_read && 0 < mutex && mutex < uploads && uploads - mutex < 0x200 && mutex < 0x10_0000).then_some((
+        mutex as usize,
+        uploads as usize,
+        callee,
+        call,
+    ))
 }
 
 fn listed(code: &[Instruction], call: usize) -> Option<Register> {
@@ -178,9 +180,9 @@ fn listed(code: &[Instruction], call: usize) -> Option<Register> {
         .iter()
         .find(|ins| ins.mnemonic() == Mnemonic::Mov && memory(ins, 1) == Some((Register::RAX, 0x10)))?
         .op0_register();
-    after.iter().find(|ins| {
-        ins.mnemonic() == Mnemonic::Imul && ins.op_count() == 3 && ins.op1_register() == length
-    })?;
+    after
+        .iter()
+        .find(|ins| ins.mnemonic() == Mnemonic::Imul && ins.op_count() == 3 && ins.op1_register() == length)?;
     after
         .iter()
         .find(|ins| ins.mnemonic() == Mnemonic::Mov && memory(ins, 1) == Some((Register::RAX, 8)))
@@ -243,9 +245,9 @@ fn toggle(code: &[Instruction]) -> Result<Toggle, String> {
     }
     let id = only(compared(code, item), "id")?;
     let flag = only(byte_stores(code, item), "spoiler")?;
-    let flips = code.iter().any(|ins| {
-        ins.mnemonic() == Mnemonic::Xor && ins.op0_register().size() == 1 && immediate(ins, 1) == Some(1)
-    });
+    let flips = code
+        .iter()
+        .any(|ins| ins.mnemonic() == Mnemonic::Xor && ins.op0_register().size() == 1 && immediate(ins, 1) == Some(1));
     let reads = code.iter().any(|ins| {
         ins.mnemonic() == Mnemonic::Mov && ins.op0_register().size() == 1 && memory(ins, 1) == Some((item, flag))
     });
@@ -296,7 +298,9 @@ fn modify(image: &Image, function: usize, code: &[Instruction]) -> Result<Modify
         .ok_or("no name")?;
     let stores = |offset: i64| {
         code.iter().any(|ins| {
-            ins.mnemonic() == Mnemonic::Mov && ins.op1_kind() == OpKind::Register && memory(ins, 0) == Some((field, offset))
+            ins.mnemonic() == Mnemonic::Mov
+                && ins.op1_kind() == OpKind::Register
+                && memory(ins, 0) == Some((field, offset))
         })
     };
     if ![0, 8, 0x10].into_iter().all(stores) {
@@ -342,7 +346,10 @@ fn modify(image: &Image, function: usize, code: &[Instruction]) -> Result<Modify
         }
         ControlFlow::<()>::Continue(())
     });
-    if ![(8, 8), (0x10, 8), (0x18, 8), (0x20, 16), (0x30, 1)].iter().all(|field| read.contains(field)) {
+    if ![(8, 8), (0x10, 8), (0x18, 8), (0x20, 16), (0x30, 1)]
+        .iter()
+        .all(|field| read.contains(field))
+    {
         return Err(format!("the edit is read as {read:x?}"));
     }
     Ok(Modify {
@@ -451,7 +458,11 @@ fn staged(image: &Image, function: usize) -> Result<(usize, usize), String> {
             && state.argument(1) == flow::Value::Returned(Some(core))
             && matches!(
                 state.argument(2),
-                flow::Value::Loaded { from: Holder::Argument(0), offset: 8, .. }
+                flow::Value::Loaded {
+                    from: Holder::Argument(0),
+                    offset: 8,
+                    ..
+                }
             );
         ControlFlow::<()>::Continue(())
     });
@@ -470,11 +481,14 @@ fn holds_path(image: &Image, function: usize) -> bool {
         && immediate(tag, 1) == Some(i64::from(PATH_SOURCE))
         && called(call).is_some_and(|made| {
             let code = body(image, made);
-            code.iter()
-                .any(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == Register::ECX && immediate(ins, 1) == Some(0x38))
-                && [0, 0x10]
-                    .iter()
-                    .all(|&at| code.iter().any(|ins| ins.mnemonic() == Mnemonic::Movups && memory(ins, 1) == Some((Register::RCX, at))))
+            code.iter().any(|ins| {
+                ins.mnemonic() == Mnemonic::Mov
+                    && ins.op0_register() == Register::ECX
+                    && immediate(ins, 1) == Some(0x38)
+            }) && [0, 0x10].iter().all(|&at| {
+                code.iter()
+                    .any(|ins| ins.mnemonic() == Mnemonic::Movups && memory(ins, 1) == Some((Register::RCX, at)))
+            })
         })
 }
 
@@ -482,17 +496,21 @@ fn holds_bytes(image: &Image, function: usize, source: usize) -> bool {
     let code = body(image, function);
     let store = |at: usize| {
         code.iter()
-            .find(|ins| ins.mnemonic() == Mnemonic::Mov && memory(ins, 0).is_some_and(|(_, offset)| offset == at as i64))
+            .find(|ins| {
+                ins.mnemonic() == Mnemonic::Mov && memory(ins, 0).is_some_and(|(_, offset)| offset == at as i64)
+            })
             .map(|ins| ins.op1_register())
     };
     let (Some(tag), Some(_)) = (store(source), store(source + 8)) else {
         return false;
     };
     code.iter().any(|ins| {
-        ins.mnemonic() == Mnemonic::Xor && ins.op0_register().full_register() == tag && ins.op1_register().full_register() == tag
-    }) && code
-        .iter()
-        .any(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == Register::ECX && immediate(ins, 1) == Some(0x28))
+        ins.mnemonic() == Mnemonic::Xor
+            && ins.op0_register().full_register() == tag
+            && ins.op1_register().full_register() == tag
+    }) && code.iter().any(|ins| {
+        ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == Register::ECX && immediate(ins, 1) == Some(0x28)
+    })
 }
 
 fn locate(image: &Image) -> Result<Found, String> {
@@ -501,11 +519,17 @@ fn locate(image: &Image) -> Result<Found, String> {
     }
     let (stage, add) = auto_zipper::staging(image)?;
     let take = only(
-        image.functions_at_column(FILE, TAKE_COLUMN).into_iter().map(|(start, _)| start),
+        image
+            .functions_at_column(FILE, TAKE_COLUMN)
+            .into_iter()
+            .map(|(start, _)| start),
         "take upload",
     )?;
     let reader = only(
-        image.functions_at_column(FILE, READ_COLUMN).into_iter().map(|(start, _)| start),
+        image
+            .functions_at_column(FILE, READ_COLUMN)
+            .into_iter()
+            .map(|(start, _)| start),
         "read upload",
     )?;
     let takers: BTreeSet<usize> = image
@@ -514,9 +538,12 @@ fn locate(image: &Image) -> Result<Found, String> {
         .filter_map(|site| image.function_start(site))
         .collect();
     let (remove, slot) = only(
-        takers
-            .into_iter()
-            .flat_map(|function| image.pointer_refs(function).into_iter().map(move |slot| (function, slot))),
+        takers.into_iter().flat_map(|function| {
+            image
+                .pointer_refs(function)
+                .into_iter()
+                .map(move |slot| (function, slot))
+        }),
         "remove upload",
     )?;
     let table = methods(image, slot)?;
@@ -554,9 +581,14 @@ fn locate(image: &Image) -> Result<Found, String> {
         }
     }
     let source = source(&body(image, reader), (mutex, toggled.stride, toggled.id))?;
-    let callees = |function: usize| -> BTreeSet<usize> { image.callees(function, Callees::CALLS).into_iter().collect() };
+    let callees =
+        |function: usize| -> BTreeSet<usize> { image.callees(function, Callees::CALLS).into_iter().collect() };
     let size = choose(callees(stage), Survivors::One, |function| {
-        sized(image, function, [edited.name, edited.mime, edited.description, edited.spoiler])
+        sized(
+            image,
+            function,
+            [edited.name, edited.mime, edited.description, edited.spoiler],
+        )
     })
     .named("new upload")?;
     if !callees(stage).into_iter().any(|function| holds_path(image, function)) {
@@ -603,7 +635,11 @@ struct Locked<'a> {
 
 impl Drop for Locked<'_> {
     fn drop(&mut self) {
-        if self.state.compare_exchange(1, 0, Ordering::Release, Ordering::Relaxed).is_err() {
+        if self
+            .state
+            .compare_exchange(1, 0, Ordering::Release, Ordering::Relaxed)
+            .is_err()
+        {
             unsafe {
                 let unlock: extern "C-unwind" fn(*const AtomicU8, u8) = std::mem::transmute(self.unlock);
                 unlock(self.state, 0);
@@ -663,7 +699,11 @@ unsafe fn read(layout: &Layout, item: *const u8) -> Upload {
             size: item.add(layout.size).cast::<u64>().read_unaligned(),
             spoiler: item.add(layout.spoiler).read() != 0,
             path: (path && len <= MOST_TEXT)
-                .then(|| std::str::from_utf8(std::slice::from_raw_parts(bytes, len)).ok().map(str::to_owned))
+                .then(|| {
+                    std::str::from_utf8(std::slice::from_raw_parts(bytes, len))
+                        .ok()
+                        .map(str::to_owned)
+                })
                 .flatten(),
         }
     }
@@ -690,7 +730,11 @@ unsafe fn with_uploads<R>(
         let lookup: extern "C-unwind" fn(*mut u8, *const (u64, u8)) -> *const [usize; 3] =
             std::mem::transmute(found.lookup);
         let list = lookup(state.add(layout.uploads), &(channel, MESSAGE));
-        let (items, len) = if list.is_null() { (0, 0) } else { ((*list)[1], (*list)[2]) };
+        let (items, len) = if list.is_null() {
+            (0, 0)
+        } else {
+            ((*list)[1], (*list)[2])
+        };
         if len > MOST_UPLOADS {
             return Err("The draft has too many attachments.".into());
         }
@@ -707,9 +751,17 @@ unsafe fn reorder(items: *mut u8, stride: usize, from: usize, to: usize) {
     unsafe {
         std::ptr::copy_nonoverlapping(items.add(from * stride), moved.as_mut_ptr(), stride);
         if from < to {
-            std::ptr::copy(items.add((from + 1) * stride), items.add(from * stride), (to - from) * stride);
+            std::ptr::copy(
+                items.add((from + 1) * stride),
+                items.add(from * stride),
+                (to - from) * stride,
+            );
         } else {
-            std::ptr::copy(items.add(to * stride), items.add((to + 1) * stride), (from - to) * stride);
+            std::ptr::copy(
+                items.add(to * stride),
+                items.add((to + 1) * stride),
+                (from - to) * stride,
+            );
         }
         std::ptr::copy_nonoverlapping(moved.as_ptr(), items.add(to * stride), stride);
     }
@@ -734,7 +786,9 @@ unsafe fn apply(found: &Found, core: *const *mut u8, channel: u64, change: &Chan
         let done = match change {
             Change::List => {
                 let uploads = with_uploads(found, core, channel, |items, len| {
-                    (0..len).map(|at| read(layout, items.add(at * layout.stride))).collect::<Vec<_>>()
+                    (0..len)
+                        .map(|at| read(layout, items.add(at * layout.stride)))
+                        .collect::<Vec<_>>()
                 })?;
                 let list = uploads
                     .into_iter()
@@ -761,7 +815,9 @@ unsafe fn apply(found: &Found, core: *const *mut u8, channel: u64, change: &Chan
                     }
                     let bytes = std::slice::from_raw_parts(bytes, len).to_vec();
                     if path {
-                        return String::from_utf8(bytes).map(Answer::Path).map_err(|err| err.to_string());
+                        return String::from_utf8(bytes)
+                            .map(Answer::Path)
+                            .map_err(|err| err.to_string());
                     }
                     Ok(Answer::Bytes(bytes))
                 })??;
@@ -813,7 +869,11 @@ unsafe fn apply(found: &Found, core: *const *mut u8, channel: u64, change: &Chan
                 known
             }
         };
-        if done { Ok((Answer::Value(Value::Bool(true)), true)) } else { Err(missing()) }
+        if done {
+            Ok((Answer::Value(Value::Bool(true)), true))
+        } else {
+            Err(missing())
+        }
     }
 }
 
@@ -846,7 +906,9 @@ fn parse(op: &str, args: &Value) -> Option<Change> {
 }
 
 pub(crate) fn run(channel: u64, op: &str, args: &Value) -> Result<Answer, String> {
-    let found = FOUND.get().ok_or("Draft attachments are not available on this Discord version.")?;
+    let found = FOUND
+        .get()
+        .ok_or("Draft attachments are not available on this Discord version.")?;
     let change = parse(op, args).ok_or("invalid draft attachment request")?;
     let (done, wait) = std::sync::mpsc::channel();
     let queued = notifications::run_on_app(move |app| {
@@ -871,7 +933,9 @@ pub(crate) fn run(channel: u64, op: &str, args: &Value) -> Result<Answer, String
     if size > MOST_BYTES as u64 {
         return Err("The attachment is larger than 32 MiB.".into());
     }
-    std::fs::read(path).map(Answer::Bytes).map_err(|err| err.kind().to_string())
+    std::fs::read(path)
+        .map(Answer::Bytes)
+        .map_err(|err| err.kind().to_string())
 }
 
 pub(crate) unsafe fn note(channel: u64, cx: *mut c_void) {
@@ -935,10 +999,18 @@ mod tests {
     #[test]
     fn moves_an_upload_and_keeps_the_rest_in_order() {
         const STRIDE: usize = 24;
-        for (from, to, expected) in [(0, 3, [1, 2, 3, 0]), (3, 0, [3, 0, 1, 2]), (1, 2, [0, 2, 1, 3]), (2, 1, [0, 2, 1, 3])] {
+        for (from, to, expected) in [
+            (0, 3, [1, 2, 3, 0]),
+            (3, 0, [3, 0, 1, 2]),
+            (1, 2, [0, 2, 1, 3]),
+            (2, 1, [0, 2, 1, 3]),
+        ] {
             let mut items: Vec<u8> = (0..4u8).flat_map(|id| [id; STRIDE]).collect();
             unsafe { reorder(items.as_mut_ptr(), STRIDE, from, to) };
-            assert_eq!(items, expected.into_iter().flat_map(|id| [id; STRIDE]).collect::<Vec<u8>>());
+            assert_eq!(
+                items,
+                expected.into_iter().flat_map(|id| [id; STRIDE]).collect::<Vec<u8>>()
+            );
         }
     }
 
@@ -989,8 +1061,16 @@ mod tests {
         assert!(parse("edit", &json!({ "id": "5", "filename": "  " })).is_none());
         assert!(matches!(
             parse("edit", &json!({ "id": "5", "description": null })),
-            Some(Change::Edit { name: None, description: Some(None), spoiler: None, .. })
+            Some(Change::Edit {
+                name: None,
+                description: Some(None),
+                spoiler: None,
+                ..
+            })
         ));
-        assert!(matches!(parse("move", &json!({ "id": "5", "index": 2 })), Some(Change::Move(5, 2))));
+        assert!(matches!(
+            parse("move", &json!({ "id": "5", "index": 2 })),
+            Some(Change::Move(5, 2))
+        ));
     }
 }

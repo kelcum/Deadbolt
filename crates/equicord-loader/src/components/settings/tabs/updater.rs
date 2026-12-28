@@ -1,3 +1,4 @@
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 #[cfg(windows)]
 use std::ffi::c_void;
@@ -60,8 +61,8 @@ enum State {
     Checking,
     UpToDate,
     Newer(Commits),
-    // The download URL and size of a release asset. None in dev builds, which rebuild instead.
-    Outdated(String, Commits, Option<(String, usize)>),
+    // The download URL, size and checksum of a release asset. None in dev builds, which rebuild instead.
+    Outdated(String, Commits, Option<Download>),
     Updating(&'static str),
     Updated,
     Failed(Cow<'static, str>),
@@ -222,7 +223,21 @@ fn failure(result: Result<rest::Response, String>) -> State {
     })
 }
 
-fn outdated(commits: Commits, download: Option<(String, usize)>) -> State {
+#[derive(Clone)]
+struct Download {
+    url: String,
+    size: usize,
+    digest: String,
+}
+
+impl Download {
+    fn matches(&self, bytes: &[u8]) -> bool {
+        let sum: String = Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+        bytes.len() == self.size && self.digest == format!("sha256:{sum}")
+    }
+}
+
+fn outdated(commits: Commits, download: Option<Download>) -> State {
     let text = match commits.len() {
         1 => "There is 1 update available.".to_owned(),
         count => format!("There are {count} updates available."),
@@ -320,10 +335,11 @@ pub(crate) fn check() {
             .flatten()
             .find(|asset| asset["name"] == ASSET)
             .and_then(|asset| {
-                Some((
-                    asset["browser_download_url"].as_str()?.to_owned(),
-                    asset["size"].as_u64()? as usize,
-                ))
+                Some(Download {
+                    url: asset["browser_download_url"].as_str()?.to_owned(),
+                    size: asset["size"].as_u64()? as usize,
+                    digest: asset["digest"].as_str()?.to_owned(),
+                })
             });
         let request = serde_json::json!({
             "method": "GET",
@@ -381,13 +397,13 @@ fn is_valid_binary(bytes: &[u8]) -> bool {
     }
 }
 
-fn download_update(url: String, size: usize, redirects_left: u8) {
+fn download_update(download: Download, redirects_left: u8) {
     let request = serde_json::json!({
         "method": "GET",
-        "path": url,
+        "path": download.url,
         "headers": { "Accept": "application/octet-stream" },
     });
-    rest::external(&request, move |result| match result {
+    rest::update(&request, move |result| match result {
         Ok(response) if (300..400).contains(&response.status) => {
             let loc = response
                 .headers
@@ -396,12 +412,14 @@ fn download_update(url: String, size: usize, redirects_left: u8) {
                 .map(|(_, v)| v.clone());
             match loc {
                 Some(next) if redirects_left > 0 && next.starts_with("https://") => {
-                    download_update(next, size, redirects_left - 1);
+                    download_update(Download { url: next, ..download }, redirects_left - 1);
                 }
                 _ => set(State::Failed("Could not download the update (redirect).".into())),
             }
         }
-        Ok(response) if response.status == 200 && response.bytes.len() == size && is_valid_binary(&response.bytes) => {
+        Ok(response)
+            if response.status == 200 && download.matches(&response.bytes) && is_valid_binary(&response.bytes) =>
+        {
             std::thread::spawn(move || {
                 let installed = module().map_err(Cow::from).and_then(|live| {
                     replace(&live, &response.bytes).map_err(|err| format!("Could not install the update: {err}").into())
@@ -427,11 +445,11 @@ fn update() {
     let download = download.clone();
     *state = State::Updating("Updating...");
     drop(state);
-    let Some((url, size)) = download else {
+    let Some(download) = download else {
         std::thread::spawn(rebuild);
         return;
     };
-    download_update(url, size, 4);
+    download_update(download, 4);
 }
 
 fn rebuild() {
@@ -725,6 +743,18 @@ mod tests {
         ] {
             assert!(may_check(&state));
         }
+    }
+
+    #[test]
+    fn a_download_must_match_the_size_and_checksum_github_lists() {
+        let download = Download {
+            url: String::new(),
+            size: 3,
+            digest: "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".to_owned(),
+        };
+        assert!(download.matches(b"abc"));
+        assert!(!download.matches(b"abd"));
+        assert!(!download.matches(b"abcd"));
     }
 
     #[test]

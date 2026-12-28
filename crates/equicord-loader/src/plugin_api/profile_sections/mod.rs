@@ -734,7 +734,7 @@ fn build_profile_sections_div(g: &Gpui, entries: &[crate::plugin_api::extensions
         style.border();
         style.background([0.65, 0.08, 0.16, 0.45]);
     });
-    let heading = g.text("EQUICORD", 11.0, 700.0, [0.65, 0.12, 0.78, 1.0]);
+    let heading = g.text("DEADBOLT", 11.0, 700.0, [0.65, 0.12, 0.78, 1.0]);
     card = g.child(card, heading);
 
     // Lazily allocate `row` only when at least one button entry is rendered so we never
@@ -1155,8 +1155,8 @@ fn profile_sections_div(g: &Gpui, user_id: u64, side_bar: bool, placement: Place
         style.px::<2>(style.layout.gap, 8.0);
     });
     for (owner, id, node, collection) in &mut sections {
+        node["light"] = light_profile(user_id, crate::plugin_api::extensions::live_context().guild_id).into();
         let slot = if *collection {
-            node["light"] = light_profile(user_id, crate::plugin_api::extensions::live_context().guild_id).into();
             "profile_collection"
         } else {
             "profile_section"

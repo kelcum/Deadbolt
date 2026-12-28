@@ -1473,18 +1473,17 @@ pub fn install(image: &Image) -> String {
         Ok((message, sites, unknown)) => {
             MESSAGE.store(message, Ordering::Relaxed);
             for site in sites {
-                if let Err(err) = replace_direct_call(
-                    image,
-                    site,
-                    create_at,
-                    inlined_create as *const () as usize,
-                    || Ok(()),
-                ) {
+                if let Err(err) =
+                    replace_direct_call(image, site, create_at, inlined_create as *const () as usize, || Ok(()))
+                {
                     log(&format!("messages: inlined send at {:#x}: {err}", site - image.base));
                 }
             }
             for at in unknown {
-                log(&format!("messages: inlined send at {:#x} is not watched", at - image.base));
+                log(&format!(
+                    "messages: inlined send at {:#x} is not watched",
+                    at - image.base
+                ));
             }
         }
         Err(err) => log(&err),
@@ -1517,7 +1516,11 @@ mod tests {
     fn only_a_cancelled_command_is_removed_from_the_chat() {
         use super::{cancel, take_command_send};
         let command = serde_json::json!({ "description": "Test." });
-        assert!(crate::plugin_api::commands::register("CancelTest", "canceltest", &command));
+        assert!(crate::plugin_api::commands::register(
+            "CancelTest",
+            "canceltest",
+            &command
+        ));
         cancel(1, 701, "/canceltest now");
         cancel(1, 702, "a message another plugin stopped");
         cancel(1, 703, "/shrug");
@@ -1736,7 +1739,12 @@ mod tests {
         assert_eq!(super::shared_client(&image, post, channel, nonce, flag), None);
         let discard = super::locate_discard_send(&image, delete).unwrap();
         println!("discard at {:#x}", discard - image.base);
-        assert!(image.callees(discard, crate::utils::image::Callees::DIRECT_AND_SLOT_CALLS).len() >= 10);
+        assert!(
+            image
+                .callees(discard, crate::utils::image::Callees::DIRECT_AND_SLOT_CALLS)
+                .len()
+                >= 10
+        );
         assert_eq!(super::locate_discard_send(&image, flag), None);
     }
 

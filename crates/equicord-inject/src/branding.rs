@@ -28,10 +28,12 @@ impl Resources {
     fn open(path: &Path) -> io::Result<Self> {
         let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: the data/image resource flags map a PE for resource access without executing it.
-        super::patiently(|| match unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), 0x22) } {
-            module if module.is_null() => Err(io::Error::last_os_error()),
-            module => Ok(Self(module)),
-        })
+        super::patiently(
+            || match unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), 0x22) } {
+                module if module.is_null() => Err(io::Error::last_os_error()),
+                module => Ok(Self(module)),
+            },
+        )
     }
 
     fn bytes(&self, kind: u16, name: u16) -> io::Result<&[u8]> {
@@ -407,7 +409,11 @@ mod tests {
         let app = std::env::temp_dir().join(format!("equicord-branding-half-{}", std::process::id()));
         let _ = fs::remove_dir_all(&app);
         fs::create_dir_all(&app).unwrap();
-        fs::write(app.join("equicord-branding.bak.new"), b"EQB1 cut short, longer than the real one").unwrap();
+        fs::write(
+            app.join("equicord-branding.bak.new"),
+            b"EQB1 cut short, longer than the real one",
+        )
+        .unwrap();
         let record = Record {
             stamp: 1,
             offset: 2,

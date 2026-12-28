@@ -128,7 +128,9 @@ fn decodes_badge_element(image: &Image, decoder: usize, badge_size: usize) -> bo
     let mut fields = BTreeSet::new();
     flow::walk::<()>(image, start, end, |insn, state| {
         if let Some(mem) = insn.mem
-            && mem.base.is_some_and(|base| state.value(base) == flow::Value::Argument(1))
+            && mem
+                .base
+                .is_some_and(|base| state.value(base) == flow::Value::Argument(1))
         {
             fields.insert(mem.accessed());
         }

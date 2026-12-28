@@ -2179,7 +2179,10 @@ fn input_field_anchors(image: &Image) -> Result<(usize, usize, usize), String> {
         .collect::<Vec<_>>();
     match guild[..] {
         [((state_new, field_value), drop)] => Ok((state_new, field_value, drop)),
-        _ => Err(format!("app ID and guild ID field setters missing ({} matches)", guild.len())),
+        _ => Err(format!(
+            "app ID and guild ID field setters missing ({} matches)",
+            guild.len()
+        )),
     }
 }
 
@@ -2477,11 +2480,15 @@ fn stored_text_area(image: &Image, inputs: &Inputs) -> Result<[usize; 2], String
         let Some((start, _)) = image.function_bounds(user) else {
             continue;
         };
-        news.extend(direct_calls(image, start, user - start, false)?.into_iter().filter(|&new| {
-            new != inputs.input_new
-                && direct_calls(image, new, 0x40, true).is_ok_and(|calls| calls == clone)
-                && written_size(image, new) == size
-        }));
+        news.extend(
+            direct_calls(image, start, user - start, false)?
+                .into_iter()
+                .filter(|&new| {
+                    new != inputs.input_new
+                        && direct_calls(image, new, 0x40, true).is_ok_and(|calls| calls == clone)
+                        && written_size(image, new) == size
+                }),
+        );
     }
     let news: Vec<usize> = news.into_iter().collect();
     let [area_new] = news[..] else {
@@ -2509,9 +2516,8 @@ fn prepare_placeholder(image: &Image, inputs: &Inputs) -> Result<usize, String> 
     let setter = *direct_calls(image, site, 0x40, false)?
         .first()
         .ok_or("FieldState placeholder setter missing")?;
-    let sets = |setter: usize| {
-        setter != inputs.field_value && output_size(image, setter, 0x180) == Some(inputs.field_size)
-    };
+    let sets =
+        |setter: usize| setter != inputs.field_value && output_size(image, setter, 0x180) == Some(inputs.field_size);
     if sets(setter) {
         return Ok(setter);
     }

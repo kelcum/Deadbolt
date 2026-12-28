@@ -521,9 +521,10 @@ pub fn locate_layouts(image: &Image) -> Result<([usize; 2], usize), String> {
                 && let Value::Stack(_) = state.argument(0)
                 && let Value::Returned(_) = state.argument(1)
                 && let Some(nodes) = match state.argument(2) {
-                    Value::Returned(_) => [3, 4].into_iter().find(|&n| matches!(state.argument(n), Value::Stack(_))),
-                    Value::Stack(_) => Some(TAGGED_NODES)
-                        .filter(|&n| matches!(state.argument(n), Value::Stack(_))),
+                    Value::Returned(_) => [3, 4]
+                        .into_iter()
+                        .find(|&n| matches!(state.argument(n), Value::Stack(_))),
+                    Value::Stack(_) => Some(TAGGED_NODES).filter(|&n| matches!(state.argument(n), Value::Stack(_))),
                     _ => None,
                 }
                 && let Some(layout) = called(image, target)
@@ -604,8 +605,7 @@ fn takes_tagged_nodes(image: &Image, layout: usize) -> bool {
         }) && image.function_bounds(function).is_some_and(|(from, to)| {
             flow::walk(image, from, to, |insn, state| match insn.op {
                 Op::Load { mem, size: 8, .. }
-                    if mem.accessed() == 8
-                        && mem.base.is_some_and(|base| state.value(base) == Value::Argument(0)) =>
+                    if mem.accessed() == 8 && mem.base.is_some_and(|base| state.value(base) == Value::Argument(0)) =>
                 {
                     ControlFlow::Break(())
                 }
@@ -615,8 +615,9 @@ fn takes_tagged_nodes(image: &Image, layout: usize) -> bool {
         })
     };
     image.callees(layout, Callees::CALLS).into_iter().any(|children| {
-        tests(children, &|test| test.rhs == Value::Constant(u64::from(EMPTY_NODE)) && test.size == 4)
-            && image.callees(children, Callees::CALLS).into_iter().any(converts)
+        tests(children, &|test| {
+            test.rhs == Value::Constant(u64::from(EMPTY_NODE)) && test.size == 4
+        }) && image.callees(children, Callees::CALLS).into_iter().any(converts)
     })
 }
 
@@ -631,7 +632,9 @@ extern "C-unwind" fn tagged_cozy(
     // SAFETY: the trampoline is stored before the entry is patched, and `nodes` is the array of the layout.
     unsafe {
         decorate_tagged_row(nodes, false);
-        std::mem::transmute::<usize, TaggedLayout>(COZY.load(Ordering::Acquire))(style, body, extra, name, spaced, nodes)
+        std::mem::transmute::<usize, TaggedLayout>(COZY.load(Ordering::Acquire))(
+            style, body, extra, name, spaced, nodes,
+        )
     }
 }
 
@@ -646,7 +649,9 @@ extern "C-unwind" fn tagged_compact(
     // SAFETY: the trampoline is stored before the entry is patched, and `nodes` is the array of the layout.
     unsafe {
         decorate_tagged_row(nodes, true);
-        std::mem::transmute::<usize, TaggedLayout>(COMPACT.load(Ordering::Acquire))(style, body, extra, name, spaced, nodes)
+        std::mem::transmute::<usize, TaggedLayout>(COMPACT.load(Ordering::Acquire))(
+            style, body, extra, name, spaced, nodes,
+        )
     }
 }
 
@@ -992,7 +997,13 @@ mod tests {
             pins.pin("cozy_layout", Address(cozy - image.base));
             pins.pin("compact_layout", Address(compact - image.base));
             for (at, found) in found.iter().enumerate() {
-                let name = |name: &str| if at == 0 { name.to_owned() } else { format!("{name}_{at}") };
+                let name = |name: &str| {
+                    if at == 0 {
+                        name.to_owned()
+                    } else {
+                        format!("{name}_{at}")
+                    }
+                };
                 pins.pin(&name("assembler"), Address(found.assembler - image.base));
                 pins.pin(&name("append"), Address(found.append - image.base));
                 pins.list(

@@ -1298,9 +1298,7 @@ fn arena_basics(image: &Image) -> Result<Basics, String> {
     let holds_div = |function: usize| immediate(image, function, 2) == Ok(size_of::<super::Div>());
     let fields = Layout::fields(image, anchor(image, b"StyleRefinement")?)?;
     for (setter, name) in [(*div_flex, "display"), (*flex_col, "flex_direction")] {
-        let field = *fields
-            .get(name.as_bytes())
-            .ok_or_else(|| format!("{name} missing"))?;
+        let field = *fields.get(name.as_bytes()).ok_or_else(|| format!("{name} missing"))?;
         let (start, end) = image.function_bounds(setter).ok_or("Div setter has no unwind info")?;
         flow::walk(image, start, end, |insn, state| {
             if let Op::Store { mem, size: 1, src, .. } = insn.op
@@ -1323,7 +1321,8 @@ fn arena_basics(image: &Image) -> Result<Basics, String> {
         .iter()
         .filter(|&&call| {
             holds_div(call)
-                && direct_calls(image, call, 0x80, true).is_ok_and(|inner| inner.first().is_some_and(|&any| holds_div(any)))
+                && direct_calls(image, call, 0x80, true)
+                    .is_ok_and(|inner| inner.first().is_some_and(|&any| holds_div(any)))
         })
         .find_map(|&call| Some((call, child_storage(image, call).ok()?)))
         .ok_or("empty favorites Div child builder missing")?;
@@ -2936,7 +2935,9 @@ pub fn switch_calls(image: &Image, basics: &Basics) -> Result<SwitchCalls, Strin
         (trial, labelled)
     } else {
         let trial = choose(
-            trials.into_iter().filter(|calls| change(calls).is_some_and(|at| at > 0)),
+            trials
+                .into_iter()
+                .filter(|calls| change(calls).is_some_and(|at| at > 0)),
             Survivors::One,
             Ok,
         )
@@ -2977,9 +2978,9 @@ pub fn switch_calls(image: &Image, basics: &Basics) -> Result<SwitchCalls, Strin
         })
     };
     let appends = |call: usize| {
-        direct_calls(image, call, 0x70, true).is_ok_and(|inner| {
-            matches!(inner[..], [into_any, push, _] if pushes(push) && labelled[change..].contains(&into_any))
-        })
+        direct_calls(image, call, 0x70, true).is_ok_and(
+            |inner| matches!(inner[..], [into_any, push, _] if pushes(push) && labelled[change..].contains(&into_any)),
+        )
     };
     let (on_change, into_div) = match trial.iter().position(|&call| appends(call)).filter(|&into| into > 1) {
         Some(into) => (trial[into - 1], trial[into]),
