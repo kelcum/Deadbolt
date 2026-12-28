@@ -109,7 +109,7 @@ async function openProfiles() {
     });
     const modal = openModal({
         title: "Plugin profiles",
-        size: "md",
+        size: "lg",
         body: body(),
         footer: [{ label: "Close", action: "close", variant: "primary" }],
         async onAction(action, value) {
