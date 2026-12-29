@@ -1,0 +1,108 @@
+.vc-pindms-section-container {
+    box-sizing: border-box;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow: hidden;
+    font-size: 14px;
+    line-height: 16px;
+    letter-spacing: 0.02em;
+    font-family: var(--font-primary);
+    font-weight: 500;
+    flex: 1 1 auto;
+    color: var(--channels-default);
+    cursor: pointer;
+}
+
+.vc-pindms-modal-color-picker {
+    margin-inline-end: 0;
+
+    [class*="defaultContainer"] {
+        display: none;
+    }
+}
+
+.vc-pindms-modal-content {
+    display: grid;
+    gap: 1.5em;
+}
+
+.vc-pindms-collapse-icon {
+    width: 16px;
+    height: 16px;
+    color: var(--interactive-icon-default);
+    transform: rotate(90deg);
+}
+
+.vc-pindms-collapsed .vc-pindms-collapse-icon {
+    transform: rotate(0deg);
+}
+
+.vc-pindms-sidebar-channel {
+    padding-block: 1px;
+    container-type: inline-size;
+}
+
+.vc-pindms-sidebar-channel [class*="layout__"] {
+    height: var(--custom-friend-row-height);
+}
+
+.vc-pindms-sidebar-channel [class*="channel__"] {
+    margin-inline-start: 0;
+    max-width: 100%;
+}
+
+.vc-pindms-sidebar-channel [class*="link__"] {
+    padding-block: calc(var(--space-xs) - 1px);
+    padding-inline: var(--space-xs);
+}
+
+.vc-pindms-sidebar-channel [class*="closeButton_"] {
+    display: none !important;
+}
+
+@container (width < 100px) {
+    .vc-pindms-sidebar-channel [class*="link__"] {
+        padding-inline: calc((100cqw - 32px) / 2) 0;
+    }
+}
+
+.vc-pindmsplus-drag {
+    position: relative;
+}
+
+.vc-pindmsplus-drag::after {
+    content: "";
+    position: absolute;
+    inset-inline: 8px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--brand-500);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 120ms ease, top 120ms ease;
+}
+
+.vc-pindmsplus-before::after { top: 0; opacity: 1; }
+.vc-pindmsplus-after::after { top: calc(100% - 2px); opacity: 1; }
+
+.vc-pindmsplus-into {
+    outline: 2px dashed var(--brand-500);
+    outline-offset: -2px;
+    border-radius: 6px;
+}
+
+.vc-pindmsplus-icon {
+    width: 16px;
+    height: 16px;
+    margin-inline-end: 6px;
+    flex: 0 0 auto;
+    object-fit: contain;
+    vertical-align: middle;
+}
+
+.vc-pindmsplus-icon-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+}
