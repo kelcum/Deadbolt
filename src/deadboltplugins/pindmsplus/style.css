@@ -79,11 +79,19 @@
     background: var(--brand-500);
     opacity: 0;
     pointer-events: none;
-    transition: opacity 120ms ease, top 120ms ease;
+    transition:
+        opacity 120ms ease,
+        top 120ms ease;
 }
 
-.vc-pindmsplus-before::after { top: 0; opacity: 1; }
-.vc-pindmsplus-after::after { top: calc(100% - 2px); opacity: 1; }
+.vc-pindmsplus-before::after {
+    top: 0;
+    opacity: 1;
+}
+.vc-pindmsplus-after::after {
+    top: calc(100% - 2px);
+    opacity: 1;
+}
 
 .vc-pindmsplus-into {
     outline: 2px dashed var(--brand-500);
